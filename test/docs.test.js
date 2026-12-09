@@ -61,3 +61,15 @@ test('기준 논문 ID 를 몰라도 OpenAlex 한도 소진 시 Semantic Scholar
     assert.equal(ds.refArxiv, '2301.11111');
   } finally { restore(); }
 });
+
+test('기준 논문 ID 입력은 URL·접두어·버전이 있어도 정규화된다 (docs/서버 동일)', async () => {
+  for (const mod of [web, srv]) {
+    for (const v of ['2307.16648', 'arXiv:2307.16648v2', 'https://arxiv.org/abs/2307.16648', 'https://arxiv.org/pdf/2307.16648v1.pdf', ' 2307.16648 ']) {
+      assert.equal(mod.parseArxivId(v), '2307.16648', v);
+    }
+    assert.equal(mod.parseArxivId('not an id'), null);
+  }
+  const ds = await resolveReference({ name: 'X', url: 'https://example.com', refArxiv: 'https://arxiv.org/abs/2307.16648' }, () => '', () => {});
+  assert.equal(ds.refArxiv, '2307.16648');
+  await assert.rejects(resolveReference({ name: 'X', url: 'https://example.com', refArxiv: 'garbage' }, () => '', () => {}), /Invalid reference paper arXiv ID/);
+});

@@ -81,3 +81,12 @@ export async function fetchArxivEvidence(arxivId, keywords) {
   if (!res) return null;
   try { return extractEvidence(htmlToText(await res.text()), keywords); } catch { return null; }
 }
+
+export const arxivIdFrom = (s = '') => (String(s).match(/arxiv(?:\.org\/(?:abs|pdf|html)\/|[:.]\s*)?(\d{4}\.\d{4,5})/i) || [])[1] || null;
+
+/** 사용자가 입력한 기준 논문 ID 정규화: "2307.16648", "arXiv:2307.16648v2", "https://arxiv.org/abs/2307.16648", ".../pdf/2307.16648.pdf" 모두 허용 */
+export function parseArxivId(s = '') {
+  const t = String(s).trim();
+  const bare = t.match(/^(?:arxiv:\s*)?(\d{4}\.\d{4,5})(?:v\d+)?$/i);
+  return bare ? bare[1] : arxivIdFrom(t);
+}

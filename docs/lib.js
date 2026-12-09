@@ -1,6 +1,6 @@
 // 브라우저 전용 로직 (서버 없이 OpenAlex 를 직접 호출). GitHub Pages(docs/) 용.
 export { classifyVenue } from './venue.js';
-import { fetchArxivHeader, fetchArxivEvidence } from './evidence.js';
+import { fetchArxivHeader, fetchArxivEvidence, parseArxivId } from './evidence.js';
 
 // 화면에 보이는 메시지는 {ko, en} 쌍으로 만들어 브라우저가 현재 언어로 고른다.
 export const L = (ko, en) => ({ ko, en });
@@ -96,7 +96,9 @@ async function s2Match(name, keywords) {
 export async function resolveReference(input, q, log) {
   const name = input.name.trim();
   const keywords = deriveKeywords(name);
-  let refArxiv = (input.refArxiv || '').trim() || arxivIdFrom(input.url) || KNOWN.find((k) => k.match.test(input.url))?.refArxiv || (await readmeArxiv(input.url));
+  const given = (input.refArxiv || '').trim(), givenId = parseArxivId(given);
+  if (given && !givenId) throw new I18nError(`기준 논문 arXiv ID 형식이 올바르지 않습니다: ${given} (예: 2210.07316 또는 https://arxiv.org/abs/2210.07316)`, `Invalid reference paper arXiv ID: ${given} (e.g. 2210.07316 or https://arxiv.org/abs/2210.07316)`);
+  let refArxiv = givenId || arxivIdFrom(input.url) || KNOWN.find((k) => k.match.test(input.url))?.refArxiv || (await readmeArxiv(input.url));
   if (refArxiv) { log(L(`기준 논문 arXiv:${refArxiv}`, `Reference paper arXiv:${refArxiv}`)); return { name, keywords, refDoi: `10.48550/arXiv.${refArxiv}`, refArxiv, refTitle: name }; }
   for (const query of new Set([name, ...name.split(/[()]/).map((x) => x.trim()).filter((x) => x.length >= 4)])) {
     let hit;
@@ -167,7 +169,10 @@ async function searchFallback({ fromYear, ds, matchers, log, progress }) {
   const fields = 'title,year,venue,publicationVenue,publicationDate,externalIds,journal,openAccessPdf';
   const cands = [];
   for (let offset = 0; offset < 9500; offset += 500) {
-    const r = await s2Json(`${S2}/paper/arXiv:${ds.refArxiv}/citations?fields=${fields}&limit=500&offset=${offset}`);
+    const r = await s2Json(`${S2}/paper/arXiv:${ds.refArxiv}/citations?fields=${fields}&limit=500&offset=${offset}`).catch((e) => {
+      if (/HTTP 404/.test(e.message)) throw new I18nError(`Semantic Scholar 에서 arXiv:${ds.refArxiv} 논문을 찾지 못했습니다. 기준 논문 arXiv ID 를 확인해 주세요.`, `Semantic Scholar could not find arXiv:${ds.refArxiv}. Please check the reference paper arXiv ID.`);
+      throw e;
+    });
     for (const { citingPaper: p } of r.data || []) {
       if (!p?.title || (p.year && p.year < fromYear)) continue;
       const ax = p.externalIds?.ArXiv || null, doi = p.externalIds?.DOI || '', pv = p.publicationVenue;
