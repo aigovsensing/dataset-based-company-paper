@@ -48,8 +48,8 @@ $('impFile').onchange = async (e) => { try { companies = normalize(JSON.parse(aw
 
 const venueLabel = (r) => `${r.venueInfo.abbr} (${r.year})`;
 const claim = (r) => {
-  const co = r.companies.join(', ');
-  return `* ${t('claimVenue')}: ${venueLabel(r)}\n   * ${t('claimNote')}\n* ${t('claimTitle')}: ${r.title} (${r.year})\n* ${t('claimCompany')}: ${co}\n* ${t('claimLink')}: ${r.url}\n* ${t('claimDataset')}: ${r.dataset}\n* ${t('claimUsage')}: ${t('claimUsageDocs', { ds: r.dataset })}`;
+  const co = r.companies.join(', '), q = r.evidence?.snippets?.[0];
+  return `* ${t('claimVenue')}: ${venueLabel(r)}\n   * ${t('claimNote')}\n* ${t('claimTitle')}: ${r.title} (${r.year})\n* ${t('claimCompany')}: ${co}\n* ${t('claimLink')}: ${r.url}\n* ${t('claimDataset')}: ${r.dataset}\n* ${t('claimUsage')}: ${q ? t('claimUsageText', { co, ds: r.dataset }) + `\n    ${t('claimQuote', { q })}` : t('claimUsageDocs', { ds: r.dataset })}`;
 };
 
 $('go').onclick = async () => {
@@ -62,16 +62,16 @@ $('go').onclick = async () => {
     if (!selected.size) throw new Error(t('needCompany'));
     const dataset = { name: $('dsName').value.trim(), url: $('dsUrl').value.trim(), refArxiv: ref };
     const r = await search({ fromYear: Number($('fromYear').value), companies: companies.filter((c) => selected.has(c.name)), dataset, apiKey: key, log, progress: (p) => ($('bar').firstElementChild.style.width = `${Math.round(p * 100)}%`) });
-    lastRes = { source: 'OpenAlex', scanned: r.scanned, fromYear: $('fromYear').value, reference: r.reference, keywords: r.keywords };
+    lastRes = { source: r.source, scanned: r.scanned, skipped: r.skipped, fromYear: $('fromYear').value, reference: r.reference, keywords: r.keywords };
     showResults(r.results); setStatus(() => t('done'));
     cacheSave(cacheKey(dataset), { results: r.results, lastRes, savedAt: Date.now() });
   } catch (err) {
-    // OpenAlex 무료 한도 소진: 같은 조건으로 마지막에 성공한 결과가 있으면 그것을 보여주고, 없으면 API 키 입력 안내
-    const hit = err.budget ? cacheLoad(cacheKey({ name: $('dsName').value.trim(), url: $('dsUrl').value.trim(), refArxiv: ref })) : null;
+    // 대체 경로까지 모두 실패한 경우: 같은 조건으로 마지막에 성공한 결과가 있으면 그것을 보여준다
+    const hit = cacheLoad(cacheKey({ name: $('dsName').value.trim(), url: $('dsUrl').value.trim(), refArxiv: ref }));
     if (hit) {
       lastRes = hit.lastRes; showResults(hit.results);
       const when = new Date(hit.savedAt).toLocaleString();
-      setStatus(() => t('oaBudgetCached', { date: when }));
+      setStatus(() => t('searchFailedCached', { date: when, msg: errText(err) }));
     } else {
       setStatus(() => t('errorPrefix', { msg: errText(err) }));
       if (err.budget) $('apiKey').focus();
@@ -92,7 +92,7 @@ function renderLog() { $('log').textContent = lastLogs.map(pick).join('\n'); $('
 function renderMeta() {
   if (!lastRes) return;
   const r = lastRes;
-  $('meta').textContent = [t('metaSource', { src: r.source }), t('metaScanned', { n: r.scanned }), t('metaSince', { y: r.fromYear }), t('metaNewest'), t('metaRef', { title: r.reference.title + (r.reference.arxiv ? ` (arXiv:${r.reference.arxiv})` : '') }), t('metaKw', { kw: r.keywords.join(', ') })].join(' · ');
+  $('meta').textContent = [t('metaSource', { src: pick(r.source) }), t('metaScanned', { n: r.scanned }) + (r.skipped ? ' ' + t('metaSkipped', { n: r.skipped }) : ''), t('metaSince', { y: r.fromYear }), t('metaNewest'), t('metaRef', { title: r.reference.title + (r.reference.arxiv ? ` (arXiv:${r.reference.arxiv})` : '') }), t('metaKw', { kw: r.keywords.join(', ') })].join(' · ');
 }
 function rows() {
   const all = filtered(), size = Number($('pageSize').value) || 20;
@@ -103,7 +103,7 @@ function rows() {
   $('rows').innerHTML = list.map((r, i) => `<tr><td class="no">${all.length - start - i}</td><td>${esc(venueLabel(r))}${r.venueInfo.official ? (r.venueInfo.abbr !== r.venueInfo.name ? `<br><small>${esc(r.venueInfo.name)}</small>` : '') : `<br><span class="badge">${esc(t('notOfficial'))}</span>`}</td>
   <td>${esc(r.title)} (${esc(r.year)})</td><td>${esc(r.companies.join(', '))}</td>
   <td><a href="${esc(r.url)}" target="_blank" rel="noopener" title="${esc(r.url)}">${esc(linkLabel(r.url))}</a>${mainPdf(r) ? ` · <a href="${esc(mainPdf(r))}" target="_blank" rel="noopener" title="${esc(mainPdf(r))}">PDF</a>` : ''}${r.publishedUrl !== r.url ? `<br><a href="${esc(r.publishedUrl)}" target="_blank" rel="noopener" title="${esc(r.publishedUrl)}">${esc(t('publishedLink'))} (${esc(linkLabel(r.publishedUrl))})</a>${r.publishedPdf ? ` · <a href="${esc(r.publishedPdf)}" target="_blank" rel="noopener" title="${esc(r.publishedPdf)}">PDF</a>` : ''}` : ''}</td>
-  <td>${esc(r.dataset)}</td><td><span class="badge">${esc(t('usageDocs'))}</span></td><td><button data-copy="${results.indexOf(r)}">${esc(t('copy'))}</button></td></tr>`).join('') || `<tr><td colspan="8">${esc(t('none'))}</td></tr>`;
+  <td>${esc(r.dataset)}</td><td>${r.evidence?.snippets?.length ? `${esc(t('usageFound', { co: r.companies.join(', '), n: r.evidence.mentions }))}<blockquote>“${esc(r.evidence.snippets.join(' … '))}”</blockquote>` : `<span class="badge">${esc(t('usageDocs'))}</span>`}</td><td><button data-copy="${results.indexOf(r)}">${esc(t('copy'))}</button></td></tr>`).join('') || `<tr><td colspan="8">${esc(t('none'))}</td></tr>`;
 }
 
 // 표에는 짧은 이름만 보여주고(링크·복사 텍스트는 전체 URL 유지), 전체 주소는 마우스를 올리면 title 로 표시
@@ -146,7 +146,7 @@ $('onlyOfficial').onchange = rows;
 $('rows').addEventListener('click', async (e) => { const i = e.target.dataset.copy; if (i == null) return; await navigator.clipboard.writeText(claim(results[i])); e.target.textContent = t('copied'); setTimeout(() => (e.target.textContent = t('copy')), 1500); });
 $('csv').onclick = () => {
   const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
-  const rs = [['venue', 'year', 'title', 'companies', 'url', 'dataset'], ...results.map((r) => [venueLabel(r), r.year, r.title, r.companies.join('; '), r.url, r.dataset])];
+  const rs = [['venue', 'year', 'title', 'companies', 'url', 'dataset', 'evidence'], ...results.map((r) => [venueLabel(r), r.year, r.title, r.companies.join('; '), r.url, r.dataset, r.evidence?.snippets?.[0] || ''])];
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + rs.map((r) => r.map(q).join(',')).join('\n')], { type: 'text/csv' })); a.download = 'papers.csv'; a.click();
 };
 I18N.onChange(() => {

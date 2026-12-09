@@ -41,7 +41,11 @@ npm test
 > 자동 판별은 보조 수단입니다. 소명자료 제출 전 논문 원문에서 소속·데이터셋 활용 문구를 직접 확인하세요.
 
 ## 정적 웹앱 (`docs/`)
-서버 없이 브라우저에서 OpenAlex 를 직접 호출하는 버전입니다. GitHub Pages(Settings → Pages → `main` / `/docs`)로 바로 배포할 수 있습니다.
+서버 없이 브라우저에서 동작하는 버전입니다. GitHub Pages(Settings → Pages → `main` / `/docs`)로 바로 배포할 수 있습니다.
 - 회사 목록은 브라우저 localStorage 저장 + JSON 가져오기/내보내기 (기본값: `docs/data/major-company-list.json`)
-- 브라우저 CORS 제약으로 논문 본문 근거 문장 자동 추출은 미지원 (서버 버전에서만 지원)
-- OpenAlex 무료 한도 초과 시 화면에서 API 키 입력
+- **OpenAlex 한도 소진 시 자동 대체 경로** (API 키 없이도 오류 없이 계속):
+  1. Semantic Scholar 인용 목록(GET, CORS 허용) 수집 — 기준 논문 arXiv ID 가 필요하며, 없으면 Semantic Scholar 제목 검색으로 자동 탐색
+  2. `arxiv.org/html` (CORS 허용) 응답을 초록 직후까지만 스트리밍으로 읽어 저자·소속 블록으로 회사 판별
+  3. 매칭된 논문만 전문을 받아 데이터셋 활용 근거 문장 추출 (OpenAlex 경로에서도 동일하게 표시)
+- 제약: arXiv ID 없는 논문은 소속 확인이 불가해 대체 경로에서 제외되고, 후보가 많으면(수천 건) 시간이 더 걸립니다. 대체 경로까지 실패하면 같은 조건으로 마지막에 성공한 결과(브라우저 저장)를 보여줍니다.
+- 선택: OpenAlex 무료 API 키를 화면에 입력하면 더 빠르고 정확합니다 (이 브라우저에만 저장)

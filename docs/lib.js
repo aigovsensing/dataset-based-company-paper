@@ -1,5 +1,6 @@
 // 브라우저 전용 로직 (서버 없이 OpenAlex 를 직접 호출). GitHub Pages(docs/) 용.
 export { classifyVenue } from './venue.js';
+import { fetchArxivHeader, fetchArxivEvidence } from './evidence.js';
 
 // 화면에 보이는 메시지는 {ko, en} 쌍으로 만들어 브라우저가 현재 언어로 고른다.
 export const L = (ko, en) => ({ ko, en });
@@ -63,38 +64,73 @@ async function readmeArxiv(url) {
   }
   return null;
 }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function mapPool(items, limit, fn) {
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => { while (i < items.length) { const idx = i++; await fn(items[idx], idx); } }));
+}
+
+// ---- Semantic Scholar (GET 만 CORS 허용, 키 없이 사용 가능). OpenAlex 한도 소진 시 대체 경로 ----
+const S2 = 'https://api.semanticscholar.org/graph/v1';
+async function s2Json(url) {
+  for (let i = 0; i < 6; i++) {
+    let r = null;
+    try { r = await fetch(url); } catch { /* 재시도 */ }
+    if (r?.ok) return r.json();
+    if (r && r.status < 500 && r.status !== 429) throw new Error(`Semantic Scholar HTTP ${r.status}`);
+    await sleep(Math.min(2000 * 2 ** i, 20000));
+  }
+  throw new I18nError('Semantic Scholar 요청이 제한되었습니다. 잠시 후 다시 시도하세요.', 'Semantic Scholar is rate-limiting requests. Please try again shortly.');
+}
+async function s2Match(name, keywords) {
+  for (const query of new Set([name, ...name.split(/[()]/).map((x) => x.trim()).filter((x) => x.length >= 4)])) {
+    try {
+      const r = await s2Json(`${S2}/paper/search/match?query=${encodeURIComponent(query)}&fields=title,externalIds`);
+      const hit = (r.data || []).find((w) => w.title && keywords.some((k) => w.title.toLowerCase().includes(k.toLowerCase())) && w.externalIds?.ArXiv);
+      if (hit) return { refArxiv: hit.externalIds.ArXiv, refDoi: `10.48550/arXiv.${hit.externalIds.ArXiv}`, refTitle: hit.title };
+    } catch { /* 다음 후보 */ }
+  }
+  return null;
+}
+
 export async function resolveReference(input, q, log) {
   const name = input.name.trim();
   const keywords = deriveKeywords(name);
   let refArxiv = (input.refArxiv || '').trim() || arxivIdFrom(input.url) || KNOWN.find((k) => k.match.test(input.url))?.refArxiv || (await readmeArxiv(input.url));
   if (refArxiv) { log(L(`기준 논문 arXiv:${refArxiv}`, `Reference paper arXiv:${refArxiv}`)); return { name, keywords, refDoi: `10.48550/arXiv.${refArxiv}`, refArxiv, refTitle: name }; }
   for (const query of new Set([name, ...name.split(/[()]/).map((x) => x.trim()).filter((x) => x.length >= 4)])) {
-    const r = await getJson(q('/works', { search: query, 'per-page': 5, select: 'id,title,doi,cited_by_count' }));
-    const hit = (r.results || []).filter((w) => w.title && keywords.some((k) => w.title.toLowerCase().includes(k.toLowerCase()))).sort((a, b) => b.cited_by_count - a.cited_by_count)[0];
+    let hit;
+    try {
+      const r = await getJson(q('/works', { search: query, 'per-page': 5, select: 'id,title,doi,cited_by_count' }));
+      hit = (r.results || []).filter((w) => w.title && keywords.some((k) => w.title.toLowerCase().includes(k.toLowerCase()))).sort((a, b) => b.cited_by_count - a.cited_by_count)[0];
+    } catch (e) { if (!e.budget) throw e; break; /* OpenAlex 한도 소진 → Semantic Scholar 제목 검색으로 대체 */ }
     if (hit) { log(L(`기준 논문 자동 탐색(제목 검색): ${hit.title}`, `Reference paper auto-detected (title search): ${hit.title}`)); return { name, keywords, refOaId: hit.id.split('/').pop(), refTitle: hit.title, refArxiv: arxivIdFrom(hit.doi || '') }; }
   }
+  const s2 = await s2Match(name, keywords);
+  if (s2) { log(L(`기준 논문 자동 탐색(Semantic Scholar 제목 검색): ${s2.refTitle}`, `Reference paper auto-detected (Semantic Scholar title search): ${s2.refTitle}`)); return { name, keywords, ...s2 }; }
   throw new I18nError('기준 논문을 자동으로 찾지 못했습니다. 고급 옵션의 "기준 논문 arXiv ID"를 입력해 주세요.', 'Could not find the reference paper automatically. Please enter the "Reference paper arXiv ID" in Advanced options.');
 }
 
-export async function search({ fromYear, companies, dataset, apiKey, log, progress }) {
-  const q = (path, p) => {
-    const u = new URL('https://api.openalex.org' + path);
-    for (const [k, v] of Object.entries(p)) u.searchParams.set(k, v);
-    if (apiKey) u.searchParams.set('api_key', apiKey);
-    return u.toString();
-  };
-  const ds = await resolveReference(dataset, q, log);
+const affText = (w) => (w.authorships || []).flatMap((a) => [...(a.raw_affiliation_strings || []), ...(a.institutions || []).map((i) => i.display_name)]).join(' ; ');
+const nonArxiv = (u) => u && !/arxiv\.org/i.test(u);
+const toItem = (c, companies, ds) => ({
+  title: c.title, year: c.year, date: c.date, companies, doi: c.doi, arxivId: c.arxivId,
+  url: c.arxivId ? `https://arxiv.org/abs/${c.arxivId}` : c.landing, publishedUrl: c.landing, publishedPdf: c.publishedPdf || null,
+  venue: c.venue, dataset: ds.name, evidence: null,
+});
+
+// 경로 1: OpenAlex (소속 문자열을 그대로 받으므로 가장 정확/빠름)
+async function searchOpenAlex({ fromYear, ds, matchers, q, log, progress }) {
   let ref;
   if (ds.refOaId) ref = { id: ds.refOaId, title: ds.refTitle };
   else {
     try { ref = await getJson(q(`/works/doi:${ds.refDoi}`, { select: 'id,title' })); }
     catch (e) { if (e.budget) throw e; ref = (await getJson(q('/works', { search: ds.refTitle, 'per-page': 1, select: 'id,title' }))).results?.[0]; }
   }
+  if (!ref?.id) throw new I18nError('OpenAlex 에서 기준 논문을 찾지 못했습니다.', 'Reference paper not found in OpenAlex.');
   const refId = ref.id.split('/').pop();
   log(L(`기준 논문: ${ref.title}`, `Reference paper: ${ref.title}`));
-  dataset = ds;
 
-  const matchers = buildMatchers(companies);
   const found = [];
   let scanned = 0;
   for (let page = 1; page <= 50; page++) {
@@ -105,29 +141,88 @@ export async function search({ fromYear, companies, dataset, apiKey, log, progre
     const total = r.meta?.count ?? 0;
     for (const w of r.results || []) {
       scanned++;
-      const aff = (w.authorships || []).flatMap((a) => [...(a.raw_affiliation_strings || []), ...(a.institutions || []).map((i) => i.display_name)]).join(' ; ');
-      const cs = matchCompanies(aff, matchers);
+      const cs = matchCompanies(affText(w), matchers);
       if (!cs.length) continue;
       const locs = [w.primary_location, ...(w.locations || [])].filter(Boolean);
       const axLoc = locs.find((l) => /arxiv\.org/i.test(l.landing_page_url || ''));
       const pub = locs.find((l) => l.source && l.source.type !== 'repository');
       const doi = (w.doi || '').replace(/^https?:\/\/doi\.org\//, '');
-      const arxivId = arxivIdFrom(axLoc?.landing_page_url) || arxivIdFrom(doi);
-      const nonArxiv = (u) => u && !/arxiv\.org/i.test(u);
-      const publishedPdf = (nonArxiv(pub?.pdf_url) ? pub.pdf_url : null) || locs.map((l) => l.pdf_url).find(nonArxiv) || null;
-      const landing = pub?.landing_page_url || axLoc?.landing_page_url || (doi ? `https://doi.org/${doi}` : w.id);
-      found.push({
-        title: w.title, year: w.publication_year, date: w.publication_date, companies: cs, doi, arxivId,
-        url: arxivId ? `https://arxiv.org/abs/${arxivId}` : landing, publishedUrl: landing, publishedPdf,
+      found.push(toItem({
+        title: w.title, year: w.publication_year, date: w.publication_date, doi,
+        arxivId: arxivIdFrom(axLoc?.landing_page_url) || arxivIdFrom(doi),
+        publishedPdf: (nonArxiv(pub?.pdf_url) ? pub.pdf_url : null) || locs.map((l) => l.pdf_url).find(nonArxiv) || null,
+        landing: pub?.landing_page_url || axLoc?.landing_page_url || (doi ? `https://doi.org/${doi}` : w.id),
         venue: pub ? { name: pub.source.display_name, type: pub.source.type } : { name: 'arXiv', type: 'repository' },
-        dataset: dataset.name,
-      });
+      }, cs, ds));
     }
     log(L(`인용 논문 ${scanned} / ${total} 확인, Major Company ${found.length}건`, `Checked ${scanned} / ${total} citing papers, ${found.length} from Major Companies`));
-    progress(total ? scanned / total : 1);
+    progress((total ? scanned / total : 1) * 0.6);
     if (!r.results?.length || scanned >= total) break;
   }
-  return { scanned, results: found, reference: { title: ref.title, arxiv: ds.refArxiv }, keywords: ds.keywords };
+  return { source: 'OpenAlex', scanned, skipped: 0, found };
+}
+
+// 경로 2: Semantic Scholar 인용 목록 + arXiv HTML 본문 헤더(저자·소속). 모두 브라우저에서 직접 호출 가능한 GET.
+async function searchFallback({ fromYear, ds, matchers, log, progress }) {
+  const fields = 'title,year,venue,publicationVenue,publicationDate,externalIds,journal,openAccessPdf';
+  const cands = [];
+  for (let offset = 0; offset < 9500; offset += 500) {
+    const r = await s2Json(`${S2}/paper/arXiv:${ds.refArxiv}/citations?fields=${fields}&limit=500&offset=${offset}`);
+    for (const { citingPaper: p } of r.data || []) {
+      if (!p?.title || (p.year && p.year < fromYear)) continue;
+      const ax = p.externalIds?.ArXiv || null, doi = p.externalIds?.DOI || '', pv = p.publicationVenue;
+      cands.push({
+        title: p.title, date: p.publicationDate || (p.year ? `${p.year}-01-01` : ''), year: p.year, doi,
+        arxivId: ax || arxivIdFrom(doi),
+        publishedPdf: nonArxiv(p.openAccessPdf?.url) ? p.openAccessPdf.url : null,
+        landing: ax ? `https://arxiv.org/abs/${ax}` : doi ? `https://doi.org/${doi}` : `https://www.semanticscholar.org/paper/${p.paperId}`,
+        venue: { name: pv?.name || p.venue || p.journal?.name || '', type: pv?.type || '' },
+      });
+    }
+    log(L(`Semantic Scholar 인용 논문 수집: ${cands.length}건`, `Semantic Scholar citing papers collected: ${cands.length}`));
+    progress(0.2 * Math.min(1, (offset + 500) / 5000));
+    if (!r.next) break;
+  }
+  const withArxiv = cands.filter((c) => c.arxivId), skipped = cands.length - withArxiv.length;
+  log(L(`arXiv 본문에서 소속 확인 중: ${withArxiv.length}건${skipped ? ` (arXiv ID 없는 ${skipped}건은 소속 확인 불가로 제외)` : ''}`, `Checking affiliations in arXiv papers: ${withArxiv.length}${skipped ? ` (${skipped} without an arXiv ID excluded: affiliation unavailable)` : ''}`));
+  const found = [];
+  let done = 0;
+  await mapPool(withArxiv, 6, async (c) => {
+    const header = await fetchArxivHeader(c.arxivId);
+    const cs = matchCompanies(header || '', matchers);
+    if (cs.length) found.push(toItem(c, cs, ds));
+    progress(0.2 + 0.5 * (++done / withArxiv.length));
+    if (done % 50 === 0 || done === withArxiv.length) log(L(`arXiv 본문 확인 ${done} / ${withArxiv.length}, Major Company ${found.length}건`, `arXiv papers checked ${done} / ${withArxiv.length}, ${found.length} from Major Companies`));
+  });
+  return { source: L('Semantic Scholar + arXiv 본문 헤더', 'Semantic Scholar + arXiv paper headers'), scanned: cands.length, skipped, found };
+}
+
+export async function search({ fromYear, companies, dataset, apiKey, log, progress }) {
+  const q = (path, p) => {
+    const u = new URL('https://api.openalex.org' + path);
+    for (const [k, v] of Object.entries(p)) u.searchParams.set(k, v);
+    if (apiKey) u.searchParams.set('api_key', apiKey);
+    return u.toString();
+  };
+  const ds = await resolveReference(dataset, q, log);
+  const matchers = buildMatchers(companies);
+  const ctx = { fromYear, ds, matchers, q, log, progress };
+  let out;
+  try { out = await searchOpenAlex(ctx); }
+  catch (e) {
+    // OpenAlex 가 한도 소진·장애여도 오류로 끝내지 않고 대체 경로로 계속한다 (기준 논문 arXiv ID 가 있을 때)
+    if (!ds.refArxiv) throw e;
+    const why = e.budget ? L('무료 한도 소진', 'free quota exhausted') : L(e.i18n?.ko ?? e.message, e.i18n?.en ?? e.message);
+    log(L(`OpenAlex 사용 불가 (${why.ko}). Semantic Scholar + arXiv 본문으로 전환합니다.`, `OpenAlex unavailable (${why.en}). Switching to Semantic Scholar + arXiv papers.`));
+    out = await searchFallback(ctx);
+  }
+  // 회사 매칭된 논문에 한해 arXiv 전문에서 데이터셋 활용 근거 문장 추출 (실패해도 결과는 유지)
+  const withAx = out.found.filter((f) => f.arxivId);
+  if (withAx.length) log(L(`원문에서 데이터셋 활용 문구 확인 중: ${withAx.length}건`, `Looking for dataset usage statements in the full text: ${withAx.length}`));
+  let n = 0;
+  await mapPool(withAx, 4, async (f) => { f.evidence = await fetchArxivEvidence(f.arxivId, ds.keywords); progress(0.7 + 0.3 * (++n / withAx.length)); });
+  progress(1);
+  return { source: out.source, scanned: out.scanned, skipped: out.skipped, results: out.found, reference: { title: ds.refTitle, arxiv: ds.refArxiv }, keywords: ds.keywords };
 }
 
 export function dedupe(items) {
