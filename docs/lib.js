@@ -33,7 +33,7 @@ async function getJson(url, tries = 3) {
     const r = await fetch(url);
     if (r.ok) return r.json();
     const body = await r.text();
-    if (r.status === 429 && /budget/i.test(body)) throw new I18nError('OpenAlex 무료 한도가 소진되었습니다. 무료 API 키를 입력하세요 (https://openalex.org).', 'The free OpenAlex quota is exhausted. Enter a free API key (https://openalex.org).', { budget: true });
+    if (r.status === 429 && /budget/i.test(body)) throw new I18nError('OpenAlex 무료 한도가 소진되었습니다. 무료 API 키(https://openalex.org)를 "OpenAlex API 키" 칸에 입력하거나, 서버 버전(npm start)을 사용하세요 (자동으로 Semantic Scholar 로 전환).', 'The free OpenAlex quota is exhausted. Enter a free API key (https://openalex.org) in the "OpenAlex API key" field, or use the server version (npm start), which switches to Semantic Scholar automatically.', { budget: true });
     if (r.status < 500 && r.status !== 429) throw new Error(`OpenAlex HTTP ${r.status}`);
     await new Promise((s) => setTimeout(s, 1500 * 2 ** i));
   }

@@ -46,7 +46,8 @@
       claimUsageText: '{co} 논문에서 {ds} 을(를) 활용했음을 명시함.', claimUsageDocs: '(논문 본문에서 {ds} 활용 문구 확인 후 기재)',
       claimQuote: '(논문 내 해당 문구: “{q}”)',
       // 정적 버전(docs) 전용 메시지
-      oaBudget: 'OpenAlex 무료 한도가 소진되었습니다. 무료 API 키를 입력하세요 (https://openalex.org).',
+      oaBudget: 'OpenAlex 무료 한도가 소진되었습니다. 무료 API 키(https://openalex.org)를 "OpenAlex API 키" 칸에 입력하거나, 서버 버전(npm start)을 사용하세요 (자동으로 Semantic Scholar 로 전환).',
+      oaBudgetCached: 'OpenAlex 무료 한도가 소진되어 {date} 에 저장된 마지막 결과를 표시합니다. 최신 결과는 무료 API 키 입력 후 다시 조회하세요.',
     },
     en: {
       pageTitle: 'Major Company Papers by Dataset',
@@ -92,7 +93,8 @@
       claimTitle: 'Paper title', claimCompany: 'Company', claimLink: 'Download link', claimDataset: 'Dataset', claimUsage: 'Usage statement',
       claimUsageText: 'The paper by {co} states that {ds} was used.', claimUsageDocs: '(fill in after confirming the {ds} usage statement in the paper)',
       claimQuote: '(Quote from the paper: “{q}”)',
-      oaBudget: 'The free OpenAlex quota is exhausted. Enter a free API key (https://openalex.org).',
+      oaBudget: 'The free OpenAlex quota is exhausted. Enter a free API key (https://openalex.org) in the "OpenAlex API key" field, or use the server version (npm start), which switches to Semantic Scholar automatically.',
+      oaBudgetCached: 'The free OpenAlex quota is exhausted, so the last result saved on {date} is shown. For the latest results, enter a free API key and search again.',
     },
   };
 

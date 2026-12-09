@@ -62,13 +62,32 @@ $('go').onclick = async () => {
     if (!selected.size) throw new Error(t('needCompany'));
     const dataset = { name: $('dsName').value.trim(), url: $('dsUrl').value.trim(), refArxiv: ref };
     const r = await search({ fromYear: Number($('fromYear').value), companies: companies.filter((c) => selected.has(c.name)), dataset, apiKey: key, log, progress: (p) => ($('bar').firstElementChild.style.width = `${Math.round(p * 100)}%`) });
-    page = 1;
-    results = dedupe(r.results.map((x) => ({ ...x, venueInfo: classifyVenue(x.venue) })));
-    lastRes = { source: 'OpenAlex', scanned: r.scanned, fromYear: $('fromYear').value, reference: r.reference, keywords: r.keywords }; renderMeta();
-    rows(); $('resultCard').hidden = false; setStatus(() => t('done'));
-  } catch (err) { setStatus(() => t('errorPrefix', { msg: errText(err) })); }
+    lastRes = { source: 'OpenAlex', scanned: r.scanned, fromYear: $('fromYear').value, reference: r.reference, keywords: r.keywords };
+    showResults(r.results); setStatus(() => t('done'));
+    cacheSave(cacheKey(dataset), { results: r.results, lastRes, savedAt: Date.now() });
+  } catch (err) {
+    // OpenAlex 무료 한도 소진: 같은 조건으로 마지막에 성공한 결과가 있으면 그것을 보여주고, 없으면 API 키 입력 안내
+    const hit = err.budget ? cacheLoad(cacheKey({ name: $('dsName').value.trim(), url: $('dsUrl').value.trim(), refArxiv: ref })) : null;
+    if (hit) {
+      lastRes = hit.lastRes; showResults(hit.results);
+      const when = new Date(hit.savedAt).toLocaleString();
+      setStatus(() => t('oaBudgetCached', { date: when }));
+    } else {
+      setStatus(() => t('errorPrefix', { msg: errText(err) }));
+      if (err.budget) $('apiKey').focus();
+    }
+  }
   $('go').disabled = false;
 };
+function showResults(raw) {
+  page = 1;
+  results = dedupe(raw.map((x) => ({ ...x, venueInfo: classifyVenue(x.venue) })));
+  renderMeta(); rows(); $('resultCard').hidden = false;
+}
+// 마지막으로 성공한 결과를 (데이터셋·연도·회사 선택 조건별로) 브라우저에 저장
+const cacheKey = (ds) => `cache:${JSON.stringify([ds.name, ds.url, ds.refArxiv || '', $('fromYear').value, [...selected].sort()])}`;
+const cacheSave = (k, v) => store.set(k, JSON.stringify(v));
+const cacheLoad = (k) => { try { return JSON.parse(store.get(k)); } catch { return null; } };
 function renderLog() { $('log').textContent = lastLogs.map(pick).join('\n'); $('log').scrollTop = 1e9; }
 function renderMeta() {
   if (!lastRes) return;
