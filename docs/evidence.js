@@ -90,3 +90,25 @@ export function parseArxivId(s = '') {
   const bare = t.match(/^(?:arxiv:\s*)?(\d{4}\.\d{4,5})(?:v\d+)?$/i);
   return bare ? bare[1] : arxivIdFrom(t);
 }
+
+/** URL 경로에 arXiv ID 가 들어 있는 경우(huggingface.co/papers/2307.16648, alphaxiv.org/abs/…, arxiv.org/… 등)에서 ID 추출 */
+export function arxivFromUrl(url = '') {
+  const m = String(url).match(/\/(\d{2}(?:0[1-9]|1[0-2])\.\d{4,5})(?:v\d+)?(?:\.pdf)?(?=[/?#]|$)/);
+  return m ? m[1] : arxivIdFrom(url);
+}
+
+// 데이터셋 URL 이 GitHub / Hugging Face(dataset·model·space) 저장소면 README 원문 주소 후보를 만든다.
+export function readmeUrls(url) {
+  const u = String(url);
+  const gh = u.match(/github\.com\/([^/\s]+)\/([^/\s#?]+)/i);
+  if (gh) { const repo = gh[2].replace(/\.git$/, ''); return ['README.md', 'readme.md'].map((f) => `https://raw.githubusercontent.com/${gh[1]}/${repo}/HEAD/${f}`); }
+  const hf = u.match(/huggingface\.co\/((?:datasets|spaces)\/)?([^/\s#?]+)\/([^/\s#?]+)/i);
+  if (hf && !/^(papers|docs|blog|models|collections|organizations|datasets|spaces)$/i.test(hf[2])) return [`https://huggingface.co/${hf[1] || ''}${hf[2]}/${hf[3]}/raw/main/README.md`];
+  return [];
+}
+// README 본문에서 가장 많이 언급된 arXiv ID (링크, `arXiv:ID` 태그, `arXiv.ID` DOI 형식)
+export function mostMentionedArxiv(text) {
+  const counts = new Map();
+  for (const x of String(text).matchAll(/arxiv(?:\.org\/(?:abs|pdf)\/|[:.])\s*(\d{4}\.\d{4,5})/gi)) counts.set(x[1], (counts.get(x[1]) || 0) + 1);
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+}

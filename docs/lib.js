@@ -1,6 +1,6 @@
 // 브라우저 전용 로직 (서버 없이 OpenAlex 를 직접 호출). GitHub Pages(docs/) 용.
 export { classifyVenue } from './venue.js';
-import { fetchArxivHeader, fetchArxivEvidence, parseArxivId } from './evidence.js';
+import { fetchArxivHeader, fetchArxivEvidence, parseArxivId, arxivFromUrl, readmeUrls, mostMentionedArxiv } from './evidence.js';
 
 // 화면에 보이는 메시지는 {ko, en} 쌍으로 만들어 브라우저가 현재 언어로 고른다.
 export const L = (ko, en) => ({ ko, en });
@@ -50,21 +50,16 @@ export function deriveKeywords(name = '') {
   return [...new Set([...parts, ...acr, name.trim()].filter(Boolean))];
 }
 async function readmeArxiv(url) {
-  const m = String(url).match(/github\.com\/([^/\s]+)\/([^/\s#?]+)/i);
-  if (!m) return null;
-  for (const f of ['README.md', 'readme.md']) {
+  for (const raw of readmeUrls(url)) {
     try {
-      const r = await fetch(`https://raw.githubusercontent.com/${m[1]}/${m[2].replace(/\.git$/, '')}/HEAD/${f}`);
+      const r = await fetch(raw);
       if (!r.ok) continue;
-      const c = new Map();
-      for (const x of (await r.text()).matchAll(/arxiv\.org\/(?:abs|pdf)\/(\d{4}\.\d{4,5})/gi)) c.set(x[1], (c.get(x[1]) || 0) + 1);
-      const best = [...c.entries()].sort((a, b) => b[1] - a[1])[0];
-      if (best) return best[0];
+      const best = mostMentionedArxiv(await r.text());
+      if (best) return best;
     } catch { /* 다음 후보 */ }
   }
   return null;
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+}const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function mapPool(items, limit, fn) {
   let i = 0;
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => { while (i < items.length) { const idx = i++; await fn(items[idx], idx); } }));
@@ -98,7 +93,7 @@ export async function resolveReference(input, q, log) {
   const keywords = deriveKeywords(name);
   const given = (input.refArxiv || '').trim(), givenId = parseArxivId(given);
   if (given && !givenId) throw new I18nError(`기준 논문 arXiv ID 형식이 올바르지 않습니다: ${given} (예: 2210.07316 또는 https://arxiv.org/abs/2210.07316)`, `Invalid reference paper arXiv ID: ${given} (e.g. 2210.07316 or https://arxiv.org/abs/2210.07316)`);
-  let refArxiv = givenId || arxivIdFrom(input.url) || KNOWN.find((k) => k.match.test(input.url))?.refArxiv || (await readmeArxiv(input.url));
+  let refArxiv = givenId || arxivFromUrl(input.url) || KNOWN.find((k) => k.match.test(input.url))?.refArxiv || (await readmeArxiv(input.url));
   if (refArxiv) { log(L(`기준 논문 arXiv:${refArxiv}`, `Reference paper arXiv:${refArxiv}`)); return { name, keywords, refDoi: `10.48550/arXiv.${refArxiv}`, refArxiv, refTitle: name }; }
   for (const query of new Set([name, ...name.split(/[()]/).map((x) => x.trim()).filter((x) => x.length >= 4)])) {
     let hit;
