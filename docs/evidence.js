@@ -21,26 +21,82 @@ export function keywordRegex(keywords) {
   return new RegExp(esc.join('|'), 'i');
 }
 
-const USE_HINT = /evaluat|benchmark|tasks?\b|datasets?|train|test|results?|experiment|fine-?tun/i;
+/** 활용 문구 추출용 본문: 원본 HTML 의 줄바꿈은 문장 중간일 수 있으므로 공백으로 바꾸고, 문단·제목 경계만 줄바꿈으로 남긴다 */
+export const htmlToBody = (html) => htmlToText(html.replace(/\s*\n\s*/g, ' '));
 
-// 저자가 직접 사용했다는 표현("we evaluate…", "trained on…")이 키워드와 같은 문장에 있어야 활용 문구 후보로 본다.
-const VERB = '(?:evaluat|us(?:e[sd]?|ing)\\b|train|test(?:ed|ing|s)?\\b|fine-?tun|report|benchmark|experiment|conduct|adopt|employ|achiev|outperform|obtain)';
-const USED = [new RegExp(`\\b(?:we|our)\\b[^.;]*\\b${VERB}`, 'i'), /\b(?:evaluated|trained|tested|fine-?tuned|benchmarked|validated)\s+(?:on|using|with)\b/i, /\b(?:experiments?|evaluations?|results?)\s+on\b/i];
-export const isUsageSentence = (s) => USED.some((re) => re.test(s));
+// ── 활용 문구 판정: 저자가 데이터셋을 "직접 사용했다"는 문장만 인정한다. 데이터셋 이름은 KWD 로 치환해 두고 앞뒤 위치를 본다. ──
+const rx = (src) => new RegExp(src.replace(/~/g, '(?:(?!\\.\\s)[^;])*?'), 'i'); // ~ : 같은 문장·절 안의 임의 구간
+const VERB = '(?:evaluat|us(?:e[sd]?|ing)\\b|train|test(?:ed|ing|s)?\\b|fine-?tun|report|benchmark(?:ed|ing)\\b|experiment|conduct|adopt|employ|appl(?:y|ied)\\b|achiev|outperform|obtain|assess|measur|compar)';
+const SUP = '\\b(?:top|best|highest|leading|leader|leads?|rank(?:s|ed|ing)?|competitive|superior|strong(?:est)?|state\\s?-\\s?of\\s?-\\s?the\\s?-\\s?art|sota|promising|impressive|(?:high|top|best)-\\w+)\\b';
+const MODELS = '(?:models?|encoders?|embedders?|embeddings?|LL?Ms?|performers?|retrievers?)';
+const USED = [
+  `\\b(?:we|our)\\b~\\b${VERB}~KWD`,
+  '\\bwe (?:also |further |then )?benchmark\\b~KWD',
+  `\\b(?:for|on|in|using|across|with)\\b[^,]*KWD[^,]*,\\s*(?:we|our)\\b~\\b${VERB}`,
+  '\\b(?:evaluated|trained|tested|fine-?tuned|benchmarked|validated|assessed)\\s+(?:on|using|with|against)\\b~KWD',
+  '\\b(?:experiments?|evaluations?|results?)\\s+on\\b~KWD',
+  '\\b(?:outperformed|improved|increased|reduced)\\b~\\bon\\b~KWD',
+].map(rx);
+// 표·그림 설명, 또는 저자 모델의 성적: 순위 표현이 함께 있어도 활용으로 본다
+const OWN_RESULT = [
+  '\\b(?:table|figure|fig\\.?|tab\\.?)\\s*\\w+\\b~\\b(?:compar|report|show|present|summari)\\w*~\\bon\\b~KWD',
+  '^(?:table|figure|fig\\.?|tab\\.?)\\s*\\w+\\s*[:.]~KWD~\\b(?:results?|scores?|performance)\\b',
+  '\\b(?:we|our(?:\\s[\\w.-]+){1,5}?)\\s(?:\\w+\\s){0,2}(?:achiev|outperform|obtain|reach|attain|set)\\w*~KWD',
+].map(rx);
+const SELECTED = rx(`\\b(?:select|chose|choos|pick)\\w*~KWD|\\b${MODELS}\\b[^.,;]{0,20}\\bfrom\\b~KWD|\\b(?:which|that)\\s(?:\\w+\\s){0,3}(?:achiev|rank|scor|obtain|perform)\\w*~KWD`);
+const RANKED = rx(`${SUP}~KWD`), LEADERBOARD = /KWD[^,.;]{0,40}\bleader\s?board/i;
+const DIRECT_EVAL = rx(`\\b(?:we|our)\\b~\\b(?:evaluat|test|benchmark|compar|assess|measur)\\w*~\\b(?:on|using|across)\\b(?:(?!\\bfrom\\b)[^.;])*KWD`);
+// 비교·비유 대상, 사용하지 않았다는 서술, 다른 연구의 소개
+const NOT_USED = [
+  '\\b(?:similar to|inspired by|motivated by|unlike|in contrast to|mirroring|analogous to)\\s+(?:[\\w-]+\\s+){0,8}?KWD',
+  '\\b(?:(?:do|did|does|is|are|was|were)\\s+not(?! only)|instead of|rather than|exclud\\w+|omit\\w*)\\b[^,;]{0,60}KWD',
+  '^(?:(?!\\b(?:we|our)\\b).)*\\b(?:et al\\.?|(?:recent|prior|previous|existing) (?:works?|stud(?:y|ies)|models?|methods?))~KWD',
+].map(rx);
+
+const ABBR = '(?:al|Figs?|Tabs?|Secs?|Eqs?|App|vs|cf|e\\.g|i\\.e|resp)';
+// 인용 표기와 약어의 마침표를 지우고 데이터셋 이름을 KWD 로 바꾼다. 인용 괄호 안에 이름이 있으면 이름만 남긴다.
+function normalizeSentence(s, re) {
+  return s.replace(new RegExp(`\\w*(?:${re.source})`, 'gi'), 'KWD')
+    .replace(/\([^()]*\b(?:19|20)\d\d[a-z]?\b[^()]*\)|\[[^\][]*\d[^\][]*\]/g, (m) => (m.includes('KWD') ? ' KWD ' : ' '))
+    .replace(new RegExp(`\\b(${ABBR})\\.(?=\\s)`, 'gi'), '$1')
+    .replace(/\s+/g, ' ').trim();
+}
+export function isUsageSentence(sentence, re) {
+  const s = normalizeSentence(sentence, re);
+  if (NOT_USED.some((r) => r.test(s))) return false;
+  const selected = SELECTED.test(s);
+  if (!selected && OWN_RESULT.some((r) => r.test(s))) return true;
+  if (LEADERBOARD.test(s) || selected) return false;
+  if (RANKED.test(s) && !DIRECT_EVAL.test(s)) return false;
+  return USED.some((r) => r.test(s));
+}
+
+// "et al. (2023)", "Fig. 3" 의 마침표에서는 문장을 끊지 않는다
+const SENTENCE_END = new RegExp(`(?<=[.!?])(?<!\\b${ABBR}\\.)\\s+(?=[A-Z“"(])`);
+const MAX_SENTENCE = 500;
+// 표처럼 긴 줄은 버리지 않고 데이터셋 이름 주변만 남긴다
+function clip(s, re) {
+  if (s.length <= MAX_SENTENCE) return s;
+  const from = Math.max(0, Math.min(re.exec(s).index - MAX_SENTENCE / 2, s.length - MAX_SENTENCE));
+  const part = s.slice(from, from + MAX_SENTENCE);
+  return (from ? '… ' + part.replace(/^\S*\s/, '') : part) + (from + MAX_SENTENCE < s.length ? ' …' : '');
+}
 
 /** level: used(활용 문구 후보) / mentioned(언급만) / none(참고문헌 외 본문에 언급 없음) */
 export function extractEvidence(text, keywords, maxSnippets = 2) {
   const re = keywordRegex(keywords);
   const refIdx = text.lastIndexOf('\nReferences');
   const body = refIdx > text.length * 0.3 ? text.slice(0, refIdx) : text;
-  const sentences = body.replace(/\n+/g, ' ').split(/(?<=[.!?])\s+(?=[A-Z“"(])/);
-  const hits = sentences.filter((s) => re.test(s) && s.length > 25 && s.length < 600);
   const mentions = (body.match(new RegExp(re.source, 'gi')) || []).length;
-  const scored = hits
-    .map((s) => ({ s: s.trim(), score: (USE_HINT.test(s) ? 2 : 0) + (/we (evaluate|use|train|test|report|conduct)/i.test(s) ? 2 : 0) + (/\d+\s+(tasks|datasets)/i.test(s) ? 1 : 0) + (isUsageSentence(s) ? 10 : 0) }))
-    .sort((a, b) => b.score - a.score);
-  const level = scored.some((x) => isUsageSentence(x.s)) ? 'used' : mentions ? 'mentioned' : 'none';
-  return { level, mentions, snippets: scored.slice(0, maxSnippets).map((x) => x.s) };
+  const hits = [...new Set(body.split('\n').flatMap((line) => line.split(SENTENCE_END)).map((s) => s.trim()).filter((s) => re.test(s)))];
+  const scored = hits.map((s) => {
+    const used = isUsageSentence(s, re);
+    // 활용 문장 > 저자가 직접 평가했다는 문장 > 과제·데이터셋 수가 적힌 문장. 제목·표 조각처럼 문장이 아닌 것은 뒤로 보낸다.
+    return { used, s: clip(s, re), score: (used ? 10 : 0) + (/\bwe (?:\w+ )?(evaluate|use|train|test|report|conduct)/i.test(s) ? 2 : 0) + (/\d+\s+(?:\w+\s)?(tasks|datasets)/i.test(s) ? 1 : 0) + (/[.!?]$/.test(s) ? 2 : 0) - (s.length > MAX_SENTENCE ? 1 : 0) };
+  }).sort((a, b) => b.score - a.score);
+  const level = scored.some((x) => x.used) ? 'used' : mentions ? 'mentioned' : 'none';
+  // 활용 문장이 있으면 그것만 보여 준다 (관련 연구 소개 문장이 근거로 섞이지 않게)
+  return { level, mentions, snippets: scored.filter((x) => level !== 'used' || x.used).slice(0, maxSnippets).map((x) => x.s) };
 }
 
 export function authorBlock(text) {
@@ -87,7 +143,7 @@ export async function fetchArxivHeader(arxivId, { limit = 80000 } = {}) {
 export async function fetchArxivEvidence(arxivId, keywords) {
   const res = await openHtml(cleanId(arxivId));
   if (!res) return null;
-  try { return extractEvidence(htmlToText(await res.text()), keywords); } catch { return null; }
+  try { return extractEvidence(htmlToBody(await res.text()), keywords); } catch { return null; }
 }
 
 export const arxivIdFrom = (s = '') => (String(s).match(/arxiv(?:\.org\/(?:abs|pdf|html)\/|[:.]\s*)?(\d{4}\.\d{4,5})/i) || [])[1] || null;

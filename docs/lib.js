@@ -237,14 +237,19 @@ export async function search({ fromYear, companies, dataset, apiKey, log, progre
   return { source: out.source, scanned: out.scanned, skipped: out.skipped, results: out.found, reference: { title: ds.refTitle, arxiv: ds.refArxiv }, keywords: ds.keywords };
 }
 
-// 같은 제목의 출판본과 preprint 를 합친다: 출판본을 대표로 두되 arXiv 본문에서 얻은 근거·소속은 유지한다.
+// 같은 논문(제목·arXiv ID·DOI 중 하나가 같음)의 출판본과 preprint 를 합친다: 출판본을 대표로 두되 arXiv 본문에서 얻은 근거·소속은 유지한다.
 export function dedupe(items) {
-  const m = new Map();
+  const keysOf = (it) => [`t:${norm(it.title)}`, it.arxivId && `a:${it.arxivId}`, it.doi && `d:${it.doi.toLowerCase()}`].filter(Boolean);
+  const byKey = new Map(), groups = new Set();
   for (const it of items) {
-    const k = norm(it.title), p = m.get(k);
-    if (!p) { m.set(k, it); continue; }
-    const [win, other] = !p.venueInfo.official && it.venueInfo.official ? [it, p] : [p, it];
-    m.set(k, { ...win, arxivId: win.arxivId || other.arxivId || null, evidence: win.evidence || other.evidence || null, companies: [...new Set([...(win.companies || []), ...(other.companies || [])])] });
+    let g = { keys: new Set(keysOf(it)), item: it };
+    for (const prev of new Set([...g.keys].map((k) => byKey.get(k)).filter(Boolean))) { // 여러 묶음과 겹치면 모두 하나로
+      const [win, other] = !prev.item.venueInfo.official && g.item.venueInfo.official ? [g.item, prev.item] : [prev.item, g.item];
+      g = { keys: new Set([...prev.keys, ...g.keys]), item: { ...win, arxivId: win.arxivId || other.arxivId || null, evidence: win.evidence || other.evidence || null, companies: [...new Set([...(win.companies || []), ...(other.companies || [])])] } };
+      groups.delete(prev);
+    }
+    groups.add(g);
+    for (const k of g.keys) byKey.set(k, g);
   }
-  return [...m.values()].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  return [...groups].map((g) => g.item).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 }

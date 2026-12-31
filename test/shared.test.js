@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { SHARED, rootPath } from '../scripts/sync-shared.js';
-import { htmlToText, extractEvidence } from '../docs/evidence.js';
+import { htmlToText, htmlToBody, extractEvidence } from '../docs/evidence.js';
 import { createDoiLookup } from '../docs/affiliation.js';
 import { dedupe, search, normalize } from '../docs/lib.js';
 import { fetchJson } from '../lib/http.js';
@@ -44,6 +44,42 @@ test('참고문헌에만 있는 데이터셋은 활용 근거로 잡지 않는�
   assert.equal(ev('All models were trained on LLMs4OL and other corpora.').level, 'used');
 });
 
+// 실제 논문(MTEB·WebLINX 인용)에서 잘못 판정됐던 문장들
+test('데이터셋을 직접 쓴 문장만 활용 문구로 본다', () => {
+  const level = (s, k = 'MTEB') => extractEvidence(s, [k]).level;
+  const used = [
+    'We evaluate the trained model on the MTEB benchmark ( Muennighoff et al., 2023 ) .',
+    'We evaluate xPRT against five state-of-the-art objectives on MTEB English v2, continuing pretraining from a public checkpoint.',
+    'We evaluate state-of-the-art models on MTEB.',
+    'For MTEB, we reported average of each group of tasks.',
+    'Every model is trained with a batch size of 512, and evaluated with the mteb library ( Muennighoff et al., 2023 ) .',
+    'Table 2 compares SSR against leading open-source embedding models of similar scale on the MTEB ( Muennighoff et al., 2022 ) leaderboard.',
+    'Table 12: B1ade-embed MTEB leaderboard results (56 datasets, all tasks).',
+    'Our smaller retriever models achieve high performance on BEIR ( Thakur et al., 2021 ) and MTEB.',
+    'Full dialogue outperformed the last utterance on MTEB.',
+  ];
+  const mentioned = [
+    'We choose several embedding models that are competitive on MTEB benchmark ( Muennighoff et al., 2022 ) .',
+    'We use the SFR-Embedding-2_R model ( Meng* et al., 2024 ) , as it was the leader on the huggingface MTEB leaderboard at the time.',
+    'We obtain embeddings from Universal AnglE Embedding [ 38 ] , which is the SOTA in the MTEB benchmark [ 39 ] at the time of writing.',
+    'In our study, we employed the text-embedding-3-large model, which achieved a % accuracy in MTEB ( Muennighoff et al., 2022 ) eval.',
+    'We tested our method on several state-of-the-art models from the MTEB text embedding benchmark [ 48 ] , including e5-base-v2 [ 51 ] .',
+    'In popular benchmarks like MTEB [ 29 ] , the quality of embedding models is measured by training a classifier; In contrast, here we do not assume labels for training.',
+    'Recent works ( Wang et al., 2022a ; Su et al., 2023 ) have demonstrated promising results on the MTEB benchmark.',
+    'We need a modern benchmark with diverse task coverage, mirroring the role of the massive benchmark (MTEB) Muennighoff et al. (2022) for text.',
+    'We did not evaluate on MTEB.',
+  ];
+  for (const s of used) assert.equal(level(s), 'used', s);
+  for (const s of mentioned) assert.equal(level(s), 'mentioned', s);
+});
+
+test('활용 문구: 제목은 떼고, 줄 중간 개행·et al. 에서 끊지 않으며, 긴 문장도 버리지 않는다', () => {
+  const e = extractEvidence(htmlToBody('<h3>5.1 MTEB Results</h3><p>We evaluate the model of Lee et al. (2024) on the\nfull MTEB benchmark.</p><p>Prior studies achieve strong results on MTEB.</p>'), ['MTEB']);
+  assert.deepEqual(e.snippets, ['We evaluate the model of Lee et al. (2024) on the full MTEB benchmark.']);
+  const long = extractEvidence(`${'cell value '.repeat(80)}MTEB ${'cell value '.repeat(80)}`, ['MTEB']);
+  assert.ok(long.level === 'mentioned' && long.snippets.length === 1 && long.snippets[0].includes('MTEB') && long.snippets[0].length < 520);
+});
+
 test('복사 문구는 활용 문구가 있거나 사람이 확인했을 때만 활용을 단정한다', () => {
   const { ui, i18n } = loadUi();
   const asserted = i18n.t('claimUsageText', { co: 'IBM', ds: 'D' });
@@ -76,6 +112,13 @@ test('dedupe 는 출판본을 남기면서 preprint 의 근거를 유지한다',
     const [r] = dedupe(list);
     assert.equal(r.venueInfo.official, true); assert.equal(r.evidence, ev); assert.deepEqual([...r.companies].sort(), ['IBM', 'MS']);
   }
+});
+
+test('dedupe 는 제목이 달라도 arXiv ID·DOI 가 같으면 합친다', () => {
+  const v = { official: false }, p = (title, o) => ({ title, companies: ['META'], venueInfo: v, ...o });
+  assert.equal(dedupe([p('Evaluating X', { arxivId: '2602.00001' }), p('Benchmark X', { arxivId: '2602.00001' })]).length, 1);
+  assert.equal(dedupe([p('A', { doi: '10.1/A' }), p('B', { arxivId: '2602.00002' }), p('C', { doi: '10.1/a', arxivId: '2602.00002' })]).length, 1);
+  assert.equal(dedupe([p('A', { arxivId: '2602.00001' }), p('B', { arxivId: '2602.00002' }), p('C', { doi: '' }), p('D', { doi: '' })]).length, 4);
 });
 
 const withFetch = async (fn, body) => { const orig = globalThis.fetch; globalThis.fetch = async (u) => fn(String(u)); try { await body(); } finally { globalThis.fetch = orig; } };
