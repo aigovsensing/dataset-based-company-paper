@@ -6,7 +6,9 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test test/*.test.js",
-    "e2e": "node --test test/e2e/app.e2e.js",
+    "e2e": "node --test test/e2e/static.e2e.js test/e2e/server.e2e.js",
+    "check": "node scripts/check-syntax.js",
+    "live": "node scripts/check-live.js",
     "sync": "node scripts/sync-shared.js"
   },
   "engines": { "node": ">=20" },

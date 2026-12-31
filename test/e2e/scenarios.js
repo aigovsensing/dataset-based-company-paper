@@ -1,4 +1,4 @@
-// 정적 버전(docs/)과 서버 버전(server.js)에 같은 사용 시나리오를 실제 Chrome 으로 실행한다.  npm run e2e
+// 정적 버전(docs/)과 서버 버전(server.js)에 같은 사용 시나리오를 실제 Chrome 으로 실행한다.  npm run e2e (static.e2e.js, server.e2e.js 가 이 파일을 불러 동시에 돈다)
 import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -13,7 +13,7 @@ import { respond } from './fixtures.js';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json' };
 
-async function startStatic() {
+export async function startStatic() {
   const srv = http.createServer((req, res) => {
     try { const f = path.join(ROOT, 'docs', req.url.split('?')[0].replace(/\/$/, '/index.html')); res.setHeader('Content-Type', MIME[path.extname(f)] || 'text/plain'); res.end(readFileSync(f)); }
     catch { res.statusCode = 404; res.end(); }
@@ -21,7 +21,7 @@ async function startStatic() {
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   return { url: `http://127.0.0.1:${srv.address().port}/`, stop: () => { srv.closeAllConnections(); srv.close(); } };
 }
-async function startServer() {
+export async function startServer() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-server-'));
   copyFileSync(path.join(ROOT, 'data/major-company-list.json'), path.join(dir, 'companies.json')); // 저장소의 회사 목록을 건드리지 않게 사본 사용
   const proc = spawn(process.execPath, ['--import', './test/e2e/mock-fetch.js', 'server.js'], { cwd: ROOT, env: { ...process.env, PORT: '0', NODE_USE_ENV_PROXY: '0', COMPANY_FILE: path.join(dir, 'companies.json'), CACHE_FILE: path.join(dir, 'cache.json') } });
@@ -30,8 +30,8 @@ async function startServer() {
   return { url: url.replace('localhost', '127.0.0.1') + '/', output: () => out, stop: async () => { const gone = new Promise((r) => proc.on('exit', r)); proc.kill(); await gone; rmSync(dir, { recursive: true, force: true }); } };
 }
 
-if (!chromePath()) test('Chrome 이 없어 E2E 를 실행할 수 없습니다 (CHROME_PATH 로 지정)', () => assert.fail('Chrome not found'));
-else for (const [name, start] of [['static', startStatic], ['server', startServer]]) {
+export function scenarios(name, start) {
+  if (!chromePath()) { test('Chrome 이 없어 E2E 를 실행할 수 없습니다 (CHROME_PATH 로 지정)', () => assert.fail('Chrome not found')); return; }
   let site, b;
   const status = () => b.ev(`document.getElementById('status').textContent`);
   const count = () => b.ev(`document.querySelectorAll('#rows [data-copy]').length`);

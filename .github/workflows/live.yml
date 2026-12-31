@@ -1,0 +1,18 @@
+# 외부 서비스(Semantic Scholar, arXiv, OpenAlex, Crossref)의 응답 형식이 바뀌면 코드가 그대로여도 앱이 고장 난다. 매주 실제로 호출해 확인한다.
+name: live
+on:
+  schedule:
+    - cron: '17 1 * * 1' # 월요일 10:17 (한국 시간)
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm run live
