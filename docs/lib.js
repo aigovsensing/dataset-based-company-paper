@@ -2,7 +2,7 @@
 export { classifyVenue } from './venue.js';
 import { createCache, memoryStore, abortable } from './cache.js';
 import { EVIDENCE_VERSION, fetchArxivHeader, fetchArxivEvidence, parseArxivId, arxivFromUrl, readmeUrls, mostMentionedArxiv, arxivIdFrom } from './evidence.js';
-import { createDoiLookup, openAlexAffiliation } from './affiliation.js';
+import { createDoiLookup, openAlexAffiliation, pickAffiliation } from './affiliation.js';
 
 // 화면에 보이는 메시지는 {ko, en} 쌍으로 만들어 브라우저가 현재 언어로 고른다.
 export const L = (ko, en) => ({ ko, en });
@@ -32,9 +32,9 @@ const norm = (t = '') => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 
 async function getJson(url, tries = 3) {
   for (let i = 0; i < tries; i++) {
-    const r = await fetch(url);
-    if (r.ok) return r.json();
-    const body = await r.text();
+    let r, body;
+    try { r = await fetch(url, { signal: AbortSignal.timeout(30000) }); if (r.ok) return await r.json(); body = await r.text(); }
+    catch { if (i < tries - 1) await sleep(1000 * 2 ** i); continue; } // 연결 실패·응답 없음
     if (r.status === 429 && /budget/i.test(body)) throw new I18nError('OpenAlex 무료 한도가 소진되었습니다. 무료 API 키(https://openalex.org)를 "OpenAlex API 키" 칸에 입력하거나, 서버 버전(npm start)을 사용하세요 (자동으로 Semantic Scholar 로 전환).', 'The free OpenAlex quota is exhausted. Enter a free API key (https://openalex.org) in the "OpenAlex API key" field, or use the server version (npm start), which switches to Semantic Scholar automatically.', { budget: true });
     if (r.status < 500 && r.status !== 429) throw new Error(`OpenAlex HTTP ${r.status}`);
     await new Promise((s) => setTimeout(s, 1500 * 2 ** i));
@@ -53,7 +53,7 @@ export function deriveKeywords(name = '') {
 async function readmeArxiv(url) {
   for (const raw of readmeUrls(url)) {
     try {
-      const r = await fetch(raw);
+      const r = await fetch(raw, { signal: AbortSignal.timeout(20000) });
       if (!r.ok) continue;
       const best = mostMentionedArxiv(await r.text());
       if (best) return best;
@@ -76,14 +76,13 @@ async function s2Json(url, signal) {
   for (let i = 0; i < tries; i++) {
     if (signal?.aborted) throw signal.reason; // 취소 뒤에는 재시도하지 않는다
     let r = null;
-    try { r = await fetch(url); } catch { /* 재시도 */ }
-    if (r?.ok) return r.json();
+    try { r = await fetch(url, { signal: AbortSignal.timeout(60000) }); if (r.ok) return await r.json(); } catch { r = null; /* 연결 실패·응답 없음·중간에 끊김 → 재시도 */ }
     if (r && r.status < 500 && r.status !== 429) throw new Error(`Semantic Scholar HTTP ${r.status}`);
     if (r) limited = true;
     if (i < tries - 1) await sleep(Math.min(1500 * 1.5 ** i, 8000));
   }
   // 429 응답에는 CORS 헤더가 없어 브라우저에서는 연결 실패와 똑같이 보인다. no-cors 요청은 서버에 닿기만 하면 성공하므로 이것으로 구분한다.
-  if (!limited) limited = await fetch(url, { mode: 'no-cors' }).then(() => true, () => false);
+  if (!limited) limited = await fetch(url, { mode: 'no-cors', signal: AbortSignal.timeout(15000) }).then(() => true, () => false);
   if (limited) throw new I18nError('Semantic Scholar 요청이 제한되었습니다. 잠시 후 다시 시도하세요.', 'Semantic Scholar is rate-limiting requests. Please try again shortly.');
   throw new I18nError('Semantic Scholar 에 연결할 수 없습니다. 네트워크·프록시·방화벽 설정을 확인하세요.', 'Cannot reach Semantic Scholar. Check your network, proxy or firewall settings.');
 }
@@ -199,8 +198,8 @@ async function searchFallback({ fromYear, ds, matchers, apiKey, log, progress, s
   const { found } = state, find = createDoiLookup({ apiKey });
   const lookup = (doi) => (doi ? cache.through(`d:${doi.toLowerCase()}`, () => find(doi)) : '');
   let done = 0;
-  const check = async (c, text) => {
-    if (!text) state.skipped++;
+  const check = async (c, text) => { // text: undefined 는 일시적 실패(다시 검색하면 확인), '' 는 등록된 소속 없음
+    if (!text) state[text === undefined ? 'failed' : 'skipped']++;
     const cs = matchCompanies(text, matchers);
     const item = cs.length ? toItem(c, cs, ds) : null;
     if (item) found.push(item);
@@ -212,7 +211,10 @@ async function searchFallback({ fromYear, ds, matchers, apiKey, log, progress, s
   };
   await Promise.all([
     // HTML 판이 없는 arXiv 논문은 DOI 로 한 번 더 확인
-    mapPool(withArxiv, 6, async (c) => check(c, (await cache.through(`h:${c.arxivId}`, () => fetchArxivHeader(c.arxivId))) || (await lookup(c.doi || `10.48550/arXiv.${c.arxivId}`))), signal),
+    mapPool(withArxiv, 6, async (c) => {
+      const header = await cache.through(`h:${c.arxivId}`, () => fetchArxivHeader(c.arxivId));
+      await check(c, header || pickAffiliation(header, await lookup(c.doi || `10.48550/arXiv.${c.arxivId}`)));
+    }, signal),
     mapPool(noArxiv, 4, async (c) => check(c, await lookup(c.doi)), signal),
   ]);
 }
@@ -231,17 +233,17 @@ export async function search({ fromYear, companies, dataset, apiKey, log: onLog,
   // 취소 뒤에 끝난 요청이 화면을 바꾸지 않게 한다
   const live = (f) => (...a) => { if (!signal?.aborted) f?.(...a); };
   const log = live(onLog), progress = live(onProgress);
-  const state = { source: 'OpenAlex', scanned: 0, skipped: 0, found: [] };
+  const state = { source: 'OpenAlex', scanned: 0, skipped: 0, failed: 0, found: [] };
   let ds = null;
-  const snapshot = (extra) => ({ source: state.source, scanned: state.scanned, skipped: state.skipped, results: state.found.map((f) => ({ ...f })), reference: { title: ds.refTitle, arxiv: ds.refArxiv }, keywords: ds.keywords, ...extra });
+  const snapshot = (extra) => ({ source: state.source, scanned: state.scanned, skipped: state.skipped, failed: state.failed + state.found.filter((f) => f.unchecked).length, results: state.found.map((f) => ({ ...f })), reference: { title: ds.refTitle, arxiv: ds.refArxiv }, keywords: ds.keywords, ...extra });
   const changed = live(() => partial?.(snapshot()));
   const hits0 = cache.hits;
 
   const run = async () => {
     ds = await resolveReference(dataset, q, log);
     const evidenceOf = async (f) => {
-      f.evidence = (await cache.through(`e${EVIDENCE_VERSION}:${f.arxivId}:${ds.keywords.join('|')}`, () => fetchArxivEvidence(f.arxivId, ds.keywords))) ?? null;
-      f.pending = false;
+      const e = await cache.through(`e${EVIDENCE_VERSION}:${f.arxivId}:${ds.keywords.join('|')}`, () => fetchArxivEvidence(f.arxivId, ds.keywords));
+      Object.assign(f, { evidence: e ?? null, pending: false, unchecked: e === undefined });
       changed();
     };
     const ctx = { fromYear, ds, matchers: buildMatchers(companies), q, apiKey, log, progress, state, changed, cache, evidenceOf, signal };
@@ -251,7 +253,7 @@ export async function search({ fromYear, companies, dataset, apiKey, log: onLog,
       if (!ds.refArxiv) throw e;
       const why = e.budget ? L('무료 한도 소진', 'free quota exhausted') : L(e.i18n?.ko ?? e.message, e.i18n?.en ?? e.message);
       log(L(`OpenAlex 사용 불가 (${why.ko}). Semantic Scholar + arXiv 본문으로 전환합니다.`, `OpenAlex unavailable (${why.en}). Switching to Semantic Scholar + arXiv papers.`));
-      Object.assign(state, { source: L('Semantic Scholar + arXiv 본문·DOI 소속 조회', 'Semantic Scholar + arXiv papers / DOI affiliation lookup'), scanned: 0, skipped: 0, found: [] });
+      Object.assign(state, { source: L('Semantic Scholar + arXiv 본문·DOI 소속 조회', 'Semantic Scholar + arXiv papers / DOI affiliation lookup'), scanned: 0, skipped: 0, failed: 0, found: [] });
       await searchFallback(ctx);
     }
     // 회사 매칭된 논문에 한해 arXiv 전문에서 데이터셋 활용 근거 문장 추출 (실패해도 결과는 유지)

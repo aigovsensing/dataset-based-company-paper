@@ -30,11 +30,13 @@ export function respond(url) {
   }
   if (url.includes('/citations')) {
     if (url.includes('2307.00404')) return json({ error: 'not found' }, 404);
+    if (url.includes('2307.00003')) return json({ data: [LIST[0], paper(8, 'Server Trouble', '2024-01-03', { ArXiv: '2401.00008' })] });
     return json({ data: url.includes('2307.00002') ? [...LIST.slice(0, 3), paper(9, 'Never Answers', '2024-01-02', { ArXiv: '2401.00009' })] : LIST });
   }
   const m = url.match(/arxiv\.org\/html\/(.+)$/);
   if (m) {
     if (m[1] === '2401.00009') return 'hang';
+    if (m[1] === '2401.00008') return { status: 503, type: 'text/html', body: '' };
     const body = PAGES[m[1]] || (m[1].startsWith('2301.') ? page(m[1], 'Team, Microsoft Research', USED) : null);
     return body ? { status: 200, type: 'text/html', body } : { status: 404, type: 'text/html', body: '' };
   }

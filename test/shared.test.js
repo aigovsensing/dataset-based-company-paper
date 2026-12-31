@@ -31,7 +31,7 @@ test('한국어·영어 사전의 키가 같고 화면에서 쓰는 키가 모�
   const dict = vm.runInNewContext(`(${src.slice(src.indexOf('const DICT = ') + 13, src.indexOf('\n  };') + 4)})`);
   assert.deepEqual(Object.keys(dict.ko).sort(), Object.keys(dict.en).sort());
   for (const f of ['docs/index.html', 'public/index.html']) for (const m of read(f).matchAll(/data-i18n(?:-\w+)?="(\w+)"/g)) assert.ok(dict.ko[m[1]], `${f}: ${m[1]}`);
-  for (const f of ['docs/app.js', 'public/app.js', 'docs/results-ui.js']) for (const m of read(f).matchAll(/\bt\('(\w+)'/g)) assert.ok(dict.ko[m[1]], `${f}: ${m[1]}`);
+  for (const f of ['docs/app.js', 'public/app.js', 'docs/results-ui.js', 'docs/results-view.js']) for (const m of read(f).matchAll(/\bt\('(\w+)'/g)) assert.ok(dict.ko[m[1]], `${f}: ${m[1]}`);
 });
 
 test('참고문헌에만 있는 데이터셋은 활용 근거로 잡지 않는다', () => {

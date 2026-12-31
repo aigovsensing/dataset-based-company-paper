@@ -31,17 +31,19 @@
       <button type="submit" id="cSave" data-i18n="add"></button><button type="button" id="cCancel" class="ghost" data-i18n="cancel" hidden></button>
     </form>
     <small data-i18n-html="compNote"></small>
-    <div class="row"><button id="go" class="primary" data-i18n="go"></button><button id="stop" class="ghost" data-i18n="stop" hidden></button><span id="status"></span></div>
+    <div class="row"><button id="go" class="primary" data-i18n="go"></button><button id="stop" class="ghost" data-i18n="stop" hidden></button><button id="share" class="ghost" data-i18n="share"></button><button id="condReset" class="ghost" data-i18n="condReset"></button><span id="status" role="status"></span></div>
     <div id="bar" hidden><div></div></div><pre id="log" hidden></pre>
   </section>
 
   <section class="card" id="resultCard" hidden>
     <div class="row between"><h2><span data-i18n="results"></span> <span id="resCount"></span></h2>
-      <div class="row"><select id="fUsage" aria-label="usage"><option value="" data-i18n="fUsageAll"></option><option value="used" data-i18n="fUsageUsed"></option></select>
+      <div class="row"><select id="fUsage" aria-label="usage"><option value="" data-i18n="fUsageAll"></option><option value="used" data-i18n="fUsageUsed"></option><option value="mentioned" data-i18n="fUsageMentioned"></option><option value="none" data-i18n="fUsageNone"></option><option value="unknown" data-i18n="fUsageUnknown"></option></select>
       <select id="fReview" aria-label="review"><option value="" data-i18n="fReviewAll"></option><option value="todo" data-i18n="fReviewTodo"></option><option value="ok" data-i18n="fReviewOk"></option><option value="no" data-i18n="fReviewNo"></option></select>
       <label class="inline"><input type="checkbox" id="onlyOfficial"> <span data-i18n="onlyOfficial"></span></label>
-      <button id="csv" class="ghost" data-i18n="csv"></button></div></div>
+      <select id="fSort" aria-label="sort"><option value="" data-i18n="sortDate"></option><option value="usage" data-i18n="sortUsage"></option><option value="company" data-i18n="sortCompany"></option><option value="venue" data-i18n="sortVenue"></option></select></div></div>
     <p id="meta" class="sub"></p>
+    <p id="failed" class="warn" hidden><span id="failedMsg"></span> <button id="retry" class="ghost" data-i18n="retry"></button></p>
+    <div class="row between"><b id="summary"></b><div class="row"><button id="doc" data-i18n="doc" data-i18n-title="docHint"></button><button id="csv" class="ghost" data-i18n="csv"></button><button id="revExp" class="ghost" data-i18n="revExp"></button><button id="revImp" class="ghost" data-i18n="revImp"></button><input id="revFile" type="file" accept="application/json,.json" hidden></div></div>
     <div class="row between toolbar"><div class="row"><input id="q" type="search" data-i18n-ph="searchPh" size="36"><button id="qClear" class="ghost" data-i18n="clear"></button></div>
       <label class="inline"><span data-i18n="perPageA"></span>&nbsp;<select id="pageSize"><option>10</option><option selected>20</option><option>30</option><option>50</option><option>70</option><option>100</option><option>200</option></select>&nbsp;<span data-i18n="perPageB"></span></label></div>
     <div class="scroll"><table><thead><tr>
@@ -61,6 +63,6 @@
 </main>
 <script src="i18n.js"></script>
 <script src="results-ui.js"></script>
-<script src="app.js"></script>
+<script type="module" src="app.js"></script>
 </body>
 </html>

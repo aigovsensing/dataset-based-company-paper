@@ -34,9 +34,14 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - run: google-chrome --version
       - run: npm run e2e
+        timeout-minutes: 5 # 평소 1분 안에 끝난다
         env:
           E2E_ARTIFACTS: e2e-artifacts
+      - name: Show the first failures
+        if: failure()
+        run: head -n 5 e2e-artifacts/errors.txt || true
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

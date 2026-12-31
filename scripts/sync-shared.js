@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 export const SHARED = [
   ['docs/i18n.js', 'public/i18n.js'], ['docs/style.css', 'public/style.css'], ['docs/results-ui.js', 'public/results-ui.js'],
+  ['docs/results-view.js', 'public/results-view.js'], ['docs/conditions.js', 'public/conditions.js'], ['docs/cache.js', 'public/cache.js'],
   ['docs/venue.js', 'lib/venue.js'],
 ];
 export const rootPath = (p) => fileURLToPath(new URL(`../${p}`, import.meta.url));

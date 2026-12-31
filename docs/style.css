@@ -34,3 +34,7 @@ header h1{padding-right:170px}@media (max-width:600px){header h1{padding-right:0
 .req{align-self:flex-start}
 td select{max-width:130px}input.note{width:130px;margin-top:4px;padding:5px 6px;font-size:12.5px}
 button[data-copy]{min-width:88px;padding:6px 8px;font-size:12.5px;word-break:keep-all}
+
+.warn{color:var(--warn)}#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);max-width:90vw;padding:10px 16px;border-radius:8px;background:var(--fg);color:var(--bg);box-shadow:0 4px 16px #0004;z-index:9}
+[hidden]{display:none!important}
+.row,.toolbar input{max-width:100%;min-width:0}

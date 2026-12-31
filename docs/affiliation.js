@@ -12,6 +12,9 @@ function pacer(gap) {
 export const openAlexAffiliation = (w) => (w?.authorships || []).flatMap((a) => [...(a.raw_affiliation_strings || []), ...(a.institutions || []).map((i) => i.display_name)]).filter(Boolean).join(' ; ');
 export const crossrefAffiliation = (m) => (m?.author || []).flatMap((a) => (a.affiliation || []).map((x) => x.name)).filter(Boolean).join(' ; ');
 
+/** 본문 헤더와 DOI 조회 결과를 합친다. 둘 다 비었을 때 하나라도 일시적 실패(undefined)였으면 undefined, 확실히 없으면 '' */
+export const pickAffiliation = (header, doi) => header || doi || (header === undefined || doi === undefined ? undefined : '');
+
 /** doi → 소속 문자열. 등록된 소속이 없으면 '', 일시적 실패로 확인하지 못했으면 undefined */
 export function createDoiLookup({ apiKey = '', gap = 250, backoff = 1500 } = {}) {
   const waitOa = pacer(gap), waitCr = pacer(gap);
@@ -20,8 +23,7 @@ export function createDoiLookup({ apiKey = '', gap = 250, backoff = 1500 } = {})
     for (let i = 0; i < 3; i++) {
       await wait();
       let r;
-      try { r = await fetch(url, { signal: AbortSignal.timeout(15000) }); } catch { return { failed: true }; }
-      if (r.ok) return { data: await r.json().catch(() => null) };
+      try { r = await fetch(url, { signal: AbortSignal.timeout(15000) }); if (r.ok) return { data: await r.json() }; } catch { return { failed: true }; }
       if (r.status !== 429 && r.status < 500) return { data: null }; // 등록되지 않은 DOI
       if (i < 2) await sleep(backoff * (i + 1));
     }
