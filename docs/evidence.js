@@ -24,6 +24,9 @@ export function keywordRegex(keywords) {
 /** 활용 문구 추출용 본문: 원본 HTML 의 줄바꿈은 문장 중간일 수 있으므로 공백으로 바꾸고, 문단·제목 경계만 줄바꿈으로 남긴다 */
 export const htmlToBody = (html) => htmlToText(html.replace(/\s*\n\s*/g, ' '));
 
+// 활용 근거는 캐시에 저장된다. 아래 판정·추출 규칙을 바꾸면 이 값을 올려야 저장된 옛 판정을 다시 계산한다.
+export const EVIDENCE_VERSION = 1;
+
 // ── 활용 문구 판정: 저자가 데이터셋을 "직접 사용했다"는 문장만 인정한다. 데이터셋 이름은 KWD 로 치환해 두고 앞뒤 위치를 본다. ──
 const rx = (src) => new RegExp(src.replace(/~/g, '(?:(?!\\.\\s)[^;])*?'), 'i'); // ~ : 같은 문장·절 안의 임의 구간
 const VERB = '(?:evaluat|us(?:e[sd]?|ing)\\b|train|test(?:ed|ing|s)?\\b|fine-?tun|report|benchmark(?:ed|ing)\\b|experiment|conduct|adopt|employ|appl(?:y|ied)\\b|achiev|outperform|obtain|assess|measur|compar)';
@@ -108,6 +111,7 @@ export function authorBlock(text) {
 
 const cleanId = (id) => String(id).replace(/^arxiv:/i, '').replace(/v\d+$/, '');
 
+// 반환: 응답 / null = HTML 판이 없음(확정) / undefined = 일시적 실패(호출 제한·연결 오류 등, 캐시에 저장하면 안 됨)
 async function openHtml(id) {
   for (let i = 0; i < 3; i++) {
     try {
@@ -117,13 +121,13 @@ async function openHtml(id) {
     } catch { /* 재시도 */ }
     await sleep(1500 * 2 ** i);
   }
-  return null;
+  return undefined;
 }
 
-/** 저자·소속 헤더만 필요하므로 응답 스트림을 초록 직후까지만 읽고 끊는다 (논문당 수십 KB). 실패 시 null */
+/** 저자·소속 헤더만 필요하므로 응답 스트림을 초록 직후까지만 읽고 끊는다 (논문당 수십 KB). 없으면 null, 일시적 실패면 undefined */
 export async function fetchArxivHeader(arxivId, { limit = 80000 } = {}) {
   const res = await openHtml(cleanId(arxivId));
-  if (!res) return null;
+  if (!res) return res;
   try {
     const reader = res.body.getReader(), dec = new TextDecoder();
     let html = '';
@@ -136,14 +140,14 @@ export async function fetchArxivHeader(arxivId, { limit = 80000 } = {}) {
     }
     reader.cancel().catch(() => {});
     return authorBlock(htmlToText(html));
-  } catch { return null; }
+  } catch { return undefined; }
 }
 
-/** 전문을 받아 근거 문장 추출 (회사 매칭된 논문에만 사용). 실패 시 null */
+/** 전문을 받아 근거 문장 추출 (회사 매칭된 논문에만 사용). 없으면 null, 일시적 실패면 undefined */
 export async function fetchArxivEvidence(arxivId, keywords) {
   const res = await openHtml(cleanId(arxivId));
-  if (!res) return null;
-  try { return extractEvidence(htmlToBody(await res.text()), keywords); } catch { return null; }
+  if (!res) return res;
+  try { return extractEvidence(htmlToBody(await res.text()), keywords); } catch { return undefined; }
 }
 
 export const arxivIdFrom = (s = '') => (String(s).match(/arxiv(?:\.org\/(?:abs|pdf|html)\/|[:.]\s*)?(\d{4}\.\d{4,5})/i) || [])[1] || null;

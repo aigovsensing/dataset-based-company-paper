@@ -1,6 +1,7 @@
 // 브라우저 전용 로직 (서버 없이 OpenAlex 를 직접 호출). GitHub Pages(docs/) 용.
 export { classifyVenue } from './venue.js';
-import { fetchArxivHeader, fetchArxivEvidence, parseArxivId, arxivFromUrl, readmeUrls, mostMentionedArxiv, arxivIdFrom } from './evidence.js';
+import { createCache, memoryStore, abortable } from './cache.js';
+import { EVIDENCE_VERSION, fetchArxivHeader, fetchArxivEvidence, parseArxivId, arxivFromUrl, readmeUrls, mostMentionedArxiv, arxivIdFrom } from './evidence.js';
 import { createDoiLookup, openAlexAffiliation } from './affiliation.js';
 
 // 화면에 보이는 메시지는 {ko, en} 쌍으로 만들어 브라우저가 현재 언어로 고른다.
@@ -62,17 +63,18 @@ async function readmeArxiv(url) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function mapPool(items, limit, fn) {
+async function mapPool(items, limit, fn, signal) {
   let i = 0;
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => { while (i < items.length) { const idx = i++; await fn(items[idx], idx); } }));
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => { while (i < items.length && !signal?.aborted) { const idx = i++; await fn(items[idx], idx); } }));
 }
 
 // ---- Semantic Scholar (GET 만 CORS 허용, 키 없이 사용 가능). OpenAlex 한도 소진 시 대체 경로 ----
 const S2 = 'https://api.semanticscholar.org/graph/v1';
-async function s2Json(url) {
+async function s2Json(url, signal) {
   const tries = 8; // 키 없이 쓰면 429 가 잦지만 금방 풀리므로 짧은 간격으로 여러 번 시도한다
   let limited = false;
   for (let i = 0; i < tries; i++) {
+    if (signal?.aborted) throw signal.reason; // 취소 뒤에는 재시도하지 않는다
     let r = null;
     try { r = await fetch(url); } catch { /* 재시도 */ }
     if (r?.ok) return r.json();
@@ -120,11 +122,11 @@ const nonArxiv = (u) => u && !/arxiv\.org/i.test(u);
 const toItem = (c, companies, ds) => ({
   title: c.title, year: c.year, date: c.date, companies, doi: c.doi, arxivId: c.arxivId,
   url: c.arxivId ? `https://arxiv.org/abs/${c.arxivId}` : c.landing, publishedUrl: c.landing, publishedPdf: c.publishedPdf || null,
-  venue: c.venue, dataset: ds.name, evidence: null,
+  venue: c.venue, dataset: ds.name, evidence: null, pending: !!c.arxivId, // pending: 원문의 활용 문구를 아직 확인하지 않음
 });
 
 // 경로 1: OpenAlex (소속 문자열을 그대로 받으므로 가장 정확/빠름)
-async function searchOpenAlex({ fromYear, ds, matchers, q, log, progress }) {
+async function searchOpenAlex({ fromYear, ds, matchers, q, log, progress, state, changed, signal }) {
   let ref;
   if (ds.refOaId) ref = { id: ds.refOaId, title: ds.refTitle };
   else {
@@ -135,9 +137,9 @@ async function searchOpenAlex({ fromYear, ds, matchers, q, log, progress }) {
   const refId = ref.id.split('/').pop();
   log(L(`기준 논문: ${ref.title}`, `Reference paper: ${ref.title}`));
 
-  const found = [];
+  const { found } = state;
   let scanned = 0;
-  for (let page = 1; page <= 50; page++) {
+  for (let page = 1; page <= 50 && !signal?.aborted; page++) {
     const r = await getJson(q('/works', {
       filter: `cites:${refId},from_publication_date:${fromYear}-01-01`, sort: 'publication_date:desc', 'per-page': 200, page,
       select: 'id,doi,title,publication_date,publication_year,primary_location,locations,authorships',
@@ -160,18 +162,20 @@ async function searchOpenAlex({ fromYear, ds, matchers, q, log, progress }) {
       }, cs, ds));
     }
     log(L(`인용 논문 ${scanned} / ${total} 확인, Major Company ${found.length}건`, `Checked ${scanned} / ${total} citing papers, ${found.length} from Major Companies`));
+    state.scanned = scanned; changed();
     progress((total ? scanned / total : 1) * 0.6);
     if (!r.results?.length || scanned >= total) break;
   }
-  return { source: 'OpenAlex', scanned, skipped: 0, found };
 }
 
 // 경로 2: Semantic Scholar 인용 목록 + arXiv HTML 본문 헤더(저자·소속). 모두 브라우저에서 직접 호출 가능한 GET.
-async function searchFallback({ fromYear, ds, matchers, apiKey, log, progress }) {
+async function searchFallback({ fromYear, ds, matchers, apiKey, log, progress, state, changed, cache, evidenceOf, signal }) {
   const fields = 'title,year,venue,publicationVenue,publicationDate,externalIds,journal,openAccessPdf';
   const cands = [];
   for (let offset = 0; offset < 9500; offset += 500) {
-    const r = await s2Json(`${S2}/paper/arXiv:${ds.refArxiv}/citations?fields=${fields}&limit=500&offset=${offset}`).catch((e) => {
+    // 인용 목록은 하루 동안 재사용한다. 호출 제한으로 중간에 실패해도 다음 검색은 받은 데서 이어진다.
+    const url = `${S2}/paper/arXiv:${ds.refArxiv}/citations?fields=${fields}&limit=500&offset=${offset}`;
+    const r = await cache.through(`s2:${url}`, () => s2Json(url, signal), 1).catch((e) => {
       if (/HTTP 404/.test(e.message)) throw new I18nError(`Semantic Scholar 에서 arXiv:${ds.refArxiv} 논문을 찾지 못했습니다. 기준 논문 arXiv ID 를 확인해 주세요.`, `Semantic Scholar could not find arXiv:${ds.refArxiv}. Please check the reference paper arXiv ID.`);
       throw e;
     });
@@ -192,49 +196,76 @@ async function searchFallback({ fromYear, ds, matchers, apiKey, log, progress })
   }
   const withArxiv = cands.filter((c) => c.arxivId), noArxiv = cands.filter((c) => !c.arxivId);
   log(L(`소속 확인 중: arXiv 본문 ${withArxiv.length}건, DOI 조회 ${noArxiv.length}건`, `Checking affiliations: ${withArxiv.length} via arXiv papers, ${noArxiv.length} via DOI lookup`));
-  const found = [], lookup = createDoiLookup({ apiKey });
-  let done = 0, skipped = 0;
-  const check = (c, text) => {
-    if (!text) skipped++;
+  const { found } = state, find = createDoiLookup({ apiKey });
+  const lookup = (doi) => (doi ? cache.through(`d:${doi.toLowerCase()}`, () => find(doi)) : '');
+  let done = 0;
+  const check = async (c, text) => {
+    if (!text) state.skipped++;
     const cs = matchCompanies(text, matchers);
-    if (cs.length) found.push(toItem(c, cs, ds));
-    progress(0.2 + 0.5 * (++done / cands.length));
+    const item = cs.length ? toItem(c, cs, ds) : null;
+    if (item) found.push(item);
+    state.scanned = ++done;
+    if (item) changed();
+    progress(0.2 + 0.75 * (done / cands.length));
     if (done % 50 === 0 || done === cands.length) log(L(`소속 확인 ${done} / ${cands.length}, Major Company ${found.length}건`, `Affiliations checked ${done} / ${cands.length}, ${found.length} from Major Companies`));
+    if (item?.arxivId) await evidenceOf(item); // 찾는 즉시 활용 문구까지 확인해 중간 결과에 보여 준다
   };
   await Promise.all([
     // HTML 판이 없는 arXiv 논문은 DOI 로 한 번 더 확인
-    mapPool(withArxiv, 6, async (c) => check(c, (await fetchArxivHeader(c.arxivId)) || (await lookup(c.doi || `10.48550/arXiv.${c.arxivId}`)))),
-    mapPool(noArxiv, 4, async (c) => check(c, await lookup(c.doi))),
+    mapPool(withArxiv, 6, async (c) => check(c, (await cache.through(`h:${c.arxivId}`, () => fetchArxivHeader(c.arxivId))) || (await lookup(c.doi || `10.48550/arXiv.${c.arxivId}`))), signal),
+    mapPool(noArxiv, 4, async (c) => check(c, await lookup(c.doi)), signal),
   ]);
-  return { source: L('Semantic Scholar + arXiv 본문·DOI 소속 조회', 'Semantic Scholar + arXiv papers / DOI affiliation lookup'), scanned: cands.length, skipped, found };
 }
 
-export async function search({ fromYear, companies, dataset, apiKey, log, progress }) {
+/**
+ * partial(결과): 새 논문을 찾거나 활용 문구를 확인할 때마다 지금까지의 결과로 호출된다.
+ * signal 로 취소하면 그때까지의 결과를 { cancelled: true } 와 함께 돌려준다 (기준 논문을 찾기 전이면 AbortError).
+ */
+export async function search({ fromYear, companies, dataset, apiKey, log: onLog, progress: onProgress, partial, signal, cache = createCache(memoryStore()) }) {
   const q = (path, p) => {
     const u = new URL('https://api.openalex.org' + path);
     for (const [k, v] of Object.entries(p)) u.searchParams.set(k, v);
     if (apiKey) u.searchParams.set('api_key', apiKey);
     return u.toString();
   };
-  const ds = await resolveReference(dataset, q, log);
-  const matchers = buildMatchers(companies);
-  const ctx = { fromYear, ds, matchers, q, apiKey, log, progress };
-  let out;
-  try { out = await searchOpenAlex(ctx); }
-  catch (e) {
-    // OpenAlex 가 한도 소진·장애여도 오류로 끝내지 않고 대체 경로로 계속한다 (기준 논문 arXiv ID 가 있을 때)
-    if (!ds.refArxiv) throw e;
-    const why = e.budget ? L('무료 한도 소진', 'free quota exhausted') : L(e.i18n?.ko ?? e.message, e.i18n?.en ?? e.message);
-    log(L(`OpenAlex 사용 불가 (${why.ko}). Semantic Scholar + arXiv 본문으로 전환합니다.`, `OpenAlex unavailable (${why.en}). Switching to Semantic Scholar + arXiv papers.`));
-    out = await searchFallback(ctx);
-  }
-  // 회사 매칭된 논문에 한해 arXiv 전문에서 데이터셋 활용 근거 문장 추출 (실패해도 결과는 유지)
-  const withAx = out.found.filter((f) => f.arxivId);
-  if (withAx.length) log(L(`원문에서 데이터셋 활용 문구 확인 중: ${withAx.length}건`, `Looking for dataset usage statements in the full text: ${withAx.length}`));
-  let n = 0;
-  await mapPool(withAx, 4, async (f) => { f.evidence = await fetchArxivEvidence(f.arxivId, ds.keywords); progress(0.7 + 0.3 * (++n / withAx.length)); });
+  // 취소 뒤에 끝난 요청이 화면을 바꾸지 않게 한다
+  const live = (f) => (...a) => { if (!signal?.aborted) f?.(...a); };
+  const log = live(onLog), progress = live(onProgress);
+  const state = { source: 'OpenAlex', scanned: 0, skipped: 0, found: [] };
+  let ds = null;
+  const snapshot = (extra) => ({ source: state.source, scanned: state.scanned, skipped: state.skipped, results: state.found.map((f) => ({ ...f })), reference: { title: ds.refTitle, arxiv: ds.refArxiv }, keywords: ds.keywords, ...extra });
+  const changed = live(() => partial?.(snapshot()));
+  const hits0 = cache.hits;
+
+  const run = async () => {
+    ds = await resolveReference(dataset, q, log);
+    const evidenceOf = async (f) => {
+      f.evidence = (await cache.through(`e${EVIDENCE_VERSION}:${f.arxivId}:${ds.keywords.join('|')}`, () => fetchArxivEvidence(f.arxivId, ds.keywords))) ?? null;
+      f.pending = false;
+      changed();
+    };
+    const ctx = { fromYear, ds, matchers: buildMatchers(companies), q, apiKey, log, progress, state, changed, cache, evidenceOf, signal };
+    try { await searchOpenAlex(ctx); }
+    catch (e) {
+      // OpenAlex 가 한도 소진·장애여도 오류로 끝내지 않고 대체 경로로 계속한다 (기준 논문 arXiv ID 가 있을 때)
+      if (!ds.refArxiv) throw e;
+      const why = e.budget ? L('무료 한도 소진', 'free quota exhausted') : L(e.i18n?.ko ?? e.message, e.i18n?.en ?? e.message);
+      log(L(`OpenAlex 사용 불가 (${why.ko}). Semantic Scholar + arXiv 본문으로 전환합니다.`, `OpenAlex unavailable (${why.en}). Switching to Semantic Scholar + arXiv papers.`));
+      Object.assign(state, { source: L('Semantic Scholar + arXiv 본문·DOI 소속 조회', 'Semantic Scholar + arXiv papers / DOI affiliation lookup'), scanned: 0, skipped: 0, found: [] });
+      await searchFallback(ctx);
+    }
+    // 회사 매칭된 논문에 한해 arXiv 전문에서 데이터셋 활용 근거 문장 추출 (실패해도 결과는 유지)
+    const rest = state.found.filter((f) => f.pending);
+    if (rest.length) log(L(`원문에서 데이터셋 활용 문구 확인 중: ${rest.length}건`, `Looking for dataset usage statements in the full text: ${rest.length}`));
+    let n = 0;
+    await mapPool(rest, 4, async (f) => { await evidenceOf(f); progress(0.6 + 0.4 * (++n / rest.length)); }, signal);
+    const reused = cache.hits - hits0;
+    if (reused) log(L(`이전에 조회해 저장해 둔 정보 ${reused}건을 재사용했습니다.`, `Reused ${reused} lookups saved from earlier searches.`));
+  };
+  try { await abortable(run(), signal); }
+  catch (e) { if (signal?.aborted && ds) return snapshot({ cancelled: true }); throw e; }
   progress(1);
-  return { source: out.source, scanned: out.scanned, skipped: out.skipped, results: out.found, reference: { title: ds.refTitle, arxiv: ds.refArxiv }, keywords: ds.keywords };
+  return snapshot();
 }
 
 // 같은 논문(제목·arXiv ID·DOI 중 하나가 같음)의 출판본과 preprint 를 합친다: 출판본을 대표로 두되 arXiv 본문에서 얻은 근거·소속은 유지한다.
@@ -245,7 +276,7 @@ export function dedupe(items) {
     let g = { keys: new Set(keysOf(it)), item: it };
     for (const prev of new Set([...g.keys].map((k) => byKey.get(k)).filter(Boolean))) { // 여러 묶음과 겹치면 모두 하나로
       const [win, other] = !prev.item.venueInfo.official && g.item.venueInfo.official ? [g.item, prev.item] : [prev.item, g.item];
-      g = { keys: new Set([...prev.keys, ...g.keys]), item: { ...win, arxivId: win.arxivId || other.arxivId || null, evidence: win.evidence || other.evidence || null, companies: [...new Set([...(win.companies || []), ...(other.companies || [])])] } };
+      g = { keys: new Set([...prev.keys, ...g.keys]), item: { ...win, arxivId: win.arxivId || other.arxivId || null, evidence: win.evidence || other.evidence || null, pending: !(win.evidence || other.evidence) && !!(win.pending || other.pending), companies: [...new Set([...(win.companies || []), ...(other.companies || [])])] } };
       groups.delete(prev);
     }
     groups.add(g);

@@ -12,7 +12,7 @@ function pacer(gap) {
 export const openAlexAffiliation = (w) => (w?.authorships || []).flatMap((a) => [...(a.raw_affiliation_strings || []), ...(a.institutions || []).map((i) => i.display_name)]).filter(Boolean).join(' ; ');
 export const crossrefAffiliation = (m) => (m?.author || []).flatMap((a) => (a.affiliation || []).map((x) => x.name)).filter(Boolean).join(' ; ');
 
-/** doi → 소속 문자열. 확인할 수 없으면 '' */
+/** doi → 소속 문자열. 등록된 소속이 없으면 '', 일시적 실패로 확인하지 못했으면 undefined */
 export function createDoiLookup({ apiKey = '', gap = 250, backoff = 1500 } = {}) {
   const waitOa = pacer(gap), waitCr = pacer(gap);
   let oaFails = 0; // 연속 실패가 이어지면 OpenAlex 는 건너뛴다
@@ -30,13 +30,15 @@ export function createDoiLookup({ apiKey = '', gap = 250, backoff = 1500 } = {})
   return async (doi) => {
     if (!doi) return '';
     const id = encodeURIComponent(doi);
+    let failed = oaFails >= 5;
     if (oaFails < 5) {
       const r = await getJson(`https://api.openalex.org/works/doi:${id}?select=id,authorships${apiKey ? `&api_key=${encodeURIComponent(apiKey)}` : ''}`, waitOa);
+      failed = !!r.failed;
       oaFails = r.failed ? oaFails + 1 : 0;
       const text = openAlexAffiliation(r.data);
       if (text) return text;
     }
     const c = await getJson(`https://api.crossref.org/works/${id}`, waitCr);
-    return crossrefAffiliation(c.data?.message);
+    return crossrefAffiliation(c.data?.message) || (failed || c.failed ? undefined : '');
   };
 }

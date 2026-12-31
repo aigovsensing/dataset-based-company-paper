@@ -20,7 +20,8 @@
     <details class="opt" open><summary data-i18n="advanced"></summary><div class="grid">
       <label><span data-i18n="refId"></span> <input id="dsRef" data-i18n-ph="refPh"><small data-i18n="refHint"></small></label>
       <label><span data-i18n="apiKey"></span> <input id="apiKey" type="password" autocomplete="off"><small data-i18n="apiKeyHint"></small></label>
-    </div></details>
+    </div>
+    <div class="row"><button type="button" id="cacheClear" class="ghost" data-i18n="cacheClear"></button><small data-i18n="cacheHint"></small></div></details>
     <h3><span data-i18n="majorCompany"></span> <span id="compCount"></span></h3>
     <div class="row"><button id="selAll" class="ghost" data-i18n="selAll"></button><button id="selNone" class="ghost" data-i18n="selNone"></button><button id="exp" class="ghost" data-i18n="exp"></button><button id="imp" class="ghost" data-i18n="imp"></button><button id="reset" class="ghost" data-i18n="reset"></button>
       <input id="impFile" type="file" accept="application/json" hidden></div>
@@ -31,7 +32,7 @@
       <button type="submit" id="cSave" data-i18n="add"></button><button type="button" id="cCancel" class="ghost" data-i18n="cancel" hidden></button>
     </form>
     <small data-i18n-html="compNoteDocs"></small>
-    <div class="row"><button id="go" class="primary" data-i18n="go"></button><span id="status"></span></div>
+    <div class="row"><button id="go" class="primary" data-i18n="go"></button><button id="stop" class="ghost" data-i18n="stop" hidden></button><span id="status"></span></div>
     <div id="bar" hidden><div></div></div><pre id="log" hidden></pre>
   </section>
 

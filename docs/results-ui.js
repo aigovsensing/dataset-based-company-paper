@@ -17,8 +17,8 @@
   }
 
   // ---- 활용 판정: used(활용 문구 후보) / mentioned(언급만) / none(본문에 없음) / unknown(본문 확인 불가) ----
-  const usageLevel = (r) => (!r.evidence ? 'unknown' : r.evidence.level || (r.evidence.snippets?.length ? 'mentioned' : 'none'));
-  const usageLabel = (r) => t({ used: 'usageUsed', mentioned: 'usageMentioned', none: 'usageNone', unknown: 'usageUnknown' }[usageLevel(r)]);
+  const usageLevel = (r) => (!r.evidence ? (r.pending ? 'pending' : 'unknown') : r.evidence.level || (r.evidence.snippets?.length ? 'mentioned' : 'none'));
+  const usageLabel = (r) => t({ used: 'usageUsed', mentioned: 'usageMentioned', none: 'usageNone', unknown: 'usageUnknown', pending: 'usagePending' }[usageLevel(r)]);
   function usageCell(r) {
     const lv = usageLevel(r), ev = r.evidence;
     const head = `<span class="badge${lv === 'used' ? ' ok' : ''}">${esc(usageLabel(r))}</span>`;
@@ -58,5 +58,18 @@
     return '\ufeff' + rows.map((r) => r.map(q).join(',')).join('\n');
   }
 
-  root.RESULTS_UI = { esc, venueLabel, usageLevel, usageCell, reviewCell, getReview, setReview, claimText, matches, csv };
+  // 표에서 검토 상태·메모를 입력하는 중인지 (중간 결과로 표를 다시 그리면 입력이 사라지므로 미룬다)
+  const editingIn = (el) => { const a = root.document.activeElement; return !!a && el.contains(a) && a.matches('input,select'); };
+  /** 중간 결과를 너무 자주 그리지 않도록 모아서 show(최신 결과) 를 부른다. 입력 중이면 끝날 때까지 미룬다. */
+  function liveUpdater(rowsEl, show, wait = 800) {
+    let latest = null, timer = null;
+    const tick = () => { timer = null; if (editingIn(rowsEl)) timer = setTimeout(tick, wait); else show(latest); };
+    return {
+      push(r) { latest = r; timer ??= setTimeout(tick, wait); },
+      /** 최종 결과를 그리기 직전에 호출: 남은 예약을 지우고, 입력 중이던 값은 저장(change)시킨다 */
+      stop() { clearTimeout(timer); timer = null; if (editingIn(rowsEl)) root.document.activeElement.blur(); },
+    };
+  }
+
+  root.RESULTS_UI = { liveUpdater, esc, venueLabel, usageLevel, usageCell, reviewCell, getReview, setReview, claimText, matches, csv };
 })(window);

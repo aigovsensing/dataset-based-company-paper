@@ -1,12 +1,14 @@
 import { normalize, search, dedupe, classifyVenue } from './lib.js';
+import { createCache, idbStore } from './cache.js';
 const $ = (id) => document.getElementById(id);
 const { t, pick } = window.I18N;
 const errText = (e) => (e.i18n ? pick(e.i18n) : e.message);
 let statusFn = () => '', lastLogs = [], lastRes = null;
 const setStatus = (fn) => { statusFn = fn; $('status').textContent = fn(); };
-const { esc, venueLabel, usageCell, reviewCell, setReview, claimText, matches, csv } = window.RESULTS_UI;
+const { liveUpdater, esc, venueLabel, usageCell, reviewCell, setReview, claimText, matches, csv } = window.RESULTS_UI;
 const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
-let page = 1, query = '';
+const paperCache = createCache(idbStore());
+let page = 1, query = '', stopCtl = null;
 let companies = [], selected = new Set(), editing = null, results = [];
 
 async function defaults() { return normalize(await (await fetch('data/major-company-list.json')).json()); }
@@ -50,20 +52,29 @@ $('go').onclick = async () => {
   const missing = ['fromYear', 'dsName', 'dsUrl'].find((id) => !$(id).value.trim());
   if (missing) { $(missing).focus(); setStatus(() => t('needRequired')); return; }
   const ref = $('dsRef').value.trim(); const key = $('apiKey').value.trim(); store.set('apiKey', key);
-  $('go').disabled = true; $('resultCard').hidden = true; $('bar').hidden = false; $('log').hidden = false; lastLogs = []; renderLog(); setStatus(() => t('running'));
+  stopCtl = new AbortController(); $('stop').hidden = false; $('stop').disabled = false;
+  const updater = liveUpdater($('rows'), (r) => showResults(r, 'live'));
+  $('go').disabled = true; $('resultCard').hidden = true; page = 1; $('bar').hidden = false; $('log').hidden = false; lastLogs = []; renderLog(); setStatus(() => t('running'));
   const log = (m) => { lastLogs.push(m); renderLog(); };
   try {
     if (!selected.size) throw new Error(t('needCompany'));
     const dataset = { name: $('dsName').value.trim(), url: $('dsUrl').value.trim(), refArxiv: ref };
-    const r = await search({ fromYear: Number($('fromYear').value), companies: companies.filter((c) => selected.has(c.name)), dataset, apiKey: key, log, progress: (p) => ($('bar').firstElementChild.style.width = `${Math.round(p * 100)}%`) });
-    lastRes = { source: r.source, scanned: r.scanned, skipped: r.skipped, fromYear: $('fromYear').value, reference: r.reference, keywords: r.keywords };
-    showResults(r.results); setStatus(() => t('done'));
-    cacheSave(cacheKey(dataset), { results: r.results, lastRes, savedAt: Date.now() });
+    const r = await search({ fromYear: Number($('fromYear').value), companies: companies.filter((c) => selected.has(c.name)), dataset, apiKey: key, log, progress: (p) => ($('bar').firstElementChild.style.width = `${Math.round(p * 100)}%`), partial: updater.push, signal: stopCtl.signal, cache: paperCache });
+    updater.stop();
+    if (r.cancelled) {
+      if (r.results.length) showResults(r, 'cancelled'); else $('resultCard').hidden = true;
+      setStatus(() => t(r.results.length ? 'cancelled' : 'cancelledNone'));
+    } else {
+      showResults(r); setStatus(() => t('done'));
+      cacheSave(cacheKey(dataset), { results: r.results, lastRes, savedAt: Date.now() });
+    }
   } catch (err) {
+    updater.stop(); $('resultCard').hidden = true;
     // 대체 경로까지 모두 실패한 경우: 같은 조건으로 마지막에 성공한 결과가 있으면 그것을 보여준다
     const hit = cacheLoad(cacheKey({ name: $('dsName').value.trim(), url: $('dsUrl').value.trim(), refArxiv: ref }));
-    if (hit) {
-      lastRes = hit.lastRes; showResults(hit.results);
+    if (stopCtl.signal.aborted) setStatus(() => t('cancelledNone'));
+    else if (hit) {
+      showResults({ ...hit.lastRes, results: hit.results });
       const when = new Date(hit.savedAt).toLocaleString();
       setStatus(() => t('searchFailedCached', { date: when, msg: errText(err) }));
     } else {
@@ -71,11 +82,14 @@ $('go').onclick = async () => {
       if (err.budget) $('apiKey').focus();
     }
   }
-  $('go').disabled = false;
+  $('go').disabled = false; $('stop').hidden = true;
 };
-function showResults(raw) {
-  page = 1;
-  results = dedupe(raw.map((x) => ({ ...x, venueInfo: classifyVenue(x.venue) })));
+$('stop').onclick = () => { $('stop').disabled = true; stopCtl?.abort(); };
+$('cacheClear').onclick = async (e) => { await paperCache.clear().catch(() => {}); e.target.textContent = t('cacheCleared'); setTimeout(() => (e.target.textContent = t('cacheClear')), 1500); };
+/** phase: 'live'(검색 중 중간 결과) / 'cancelled' / undefined(완료) */
+function showResults(r, phase) {
+  lastRes = { phase, source: r.source, scanned: r.scanned, skipped: r.skipped, fromYear: r.fromYear ?? $('fromYear').value, reference: r.reference, keywords: r.keywords };
+  results = dedupe(r.results.map((x) => ({ ...x, venueInfo: classifyVenue(x.venue) })));
   renderMeta(); rows(); $('resultCard').hidden = false;
 }
 // 마지막으로 성공한 결과를 (데이터셋·연도·회사 선택 조건별로) 브라우저에 저장
@@ -86,7 +100,7 @@ function renderLog() { $('log').textContent = lastLogs.map(pick).join('\n'); $('
 function renderMeta() {
   if (!lastRes) return;
   const r = lastRes;
-  $('meta').textContent = [t('metaSource', { src: pick(r.source) }), t('metaScanned', { n: r.scanned }) + (r.skipped ? ' ' + t('metaSkipped', { n: r.skipped }) : ''), t('metaSince', { y: r.fromYear }), t('metaNewest'), t('metaRef', { title: r.reference.title + (r.reference.arxiv ? ` (arXiv:${r.reference.arxiv})` : '') }), t('metaKw', { kw: r.keywords.join(', ') })].join(' · ');
+  $('meta').textContent = [...(r.phase ? [t(r.phase === 'live' ? 'metaLive' : 'metaCancelled')] : []), t('metaSource', { src: pick(r.source) }), t('metaScanned', { n: r.scanned }) + (r.skipped ? ' ' + t('metaSkipped', { n: r.skipped }) : ''), t('metaSince', { y: r.fromYear }), t('metaNewest'), t('metaRef', { title: r.reference.title + (r.reference.arxiv ? ` (arXiv:${r.reference.arxiv})` : '') }), t('metaKw', { kw: r.keywords.join(', ') })].join(' · ');
 }
 function rows() {
   const all = filtered(), size = Number($('pageSize').value) || 20;

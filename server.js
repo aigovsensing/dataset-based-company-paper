@@ -7,12 +7,15 @@ import { spawn } from 'node:child_process';
 import { L } from './lib/i18n.js';
 import { loadCompanies, saveCompanies } from './lib/companies.js';
 import { runSearch, DEFAULT_DATASET } from './lib/search.js';
+import { createCache } from './docs/cache.js';
+import { fileStore } from './lib/cache-store.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(__dirname, 'public');
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = Number(process.env.PORT ?? 3000);
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json' };
-const jobs = new Map();
+const jobs = new Map(); // id → { job: 화면에 보내는 상태, ctl: 취소용 AbortController }
+const cache = createCache(fileStore(process.env.CACHE_FILE || path.join(__dirname, '.cache', 'papers.json')));
 
 const send = (res, code, body) => {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -49,6 +52,7 @@ async function api(req, res, url) {
       return send(res, 200, await saveCompanies(list.map((c) => (c.name === name ? upd : c))));
     }
   }
+  if (req.method === 'DELETE' && p === '/api/cache') { await cache.clear(); return send(res, 200, { ok: true }); }
   if (req.method === 'POST' && p === '/api/search') {
     const b = await readBody(req);
     const fromYear = Number(b.fromYear);
@@ -61,16 +65,19 @@ async function api(req, res, url) {
     if (!ds.name || !ds.url) return send(res, 400, { error: L('데이터셋 명칭과 URL 은 필수 입력입니다.', 'Dataset name and URL are required.') });
     const id = randomUUID();
     const job = { status: 'running', logs: [], percent: 0, result: null, error: null };
-    jobs.set(id, job);
-    runSearch({ fromYear, companies: selected, dataset: ds }, (m) => job.logs.push(m), (p) => { job.percent = p; })
-      .then((r) => { job.result = r; job.status = 'done'; })
-      .catch((e) => { job.error = e.i18n || e.message; job.status = 'error'; });
+    const ctl = new AbortController();
+    jobs.set(id, { job, ctl });
+    runSearch({ fromYear, companies: selected, dataset: ds }, (m) => job.logs.push(m), (p) => { job.percent = p; }, { signal: ctl.signal, partial: (r) => { job.result = r; }, cache })
+      .then((r) => { job.result = r; job.status = r.cancelled ? 'cancelled' : 'done'; })
+      .catch((e) => { if (ctl.signal.aborted) { job.result = null; job.status = 'cancelled'; return; } job.error = e.i18n || e.message; job.status = 'error'; });
     return send(res, 202, { jobId: id });
   }
   const j = p.match(/^\/api\/jobs\/([\w-]+)$/);
-  if (req.method === 'GET' && j) {
-    const job = jobs.get(j[1]);
-    return job ? send(res, 200, job) : send(res, 404, { error: 'job not found' });
+  if (j && (req.method === 'GET' || req.method === 'DELETE')) {
+    const e = jobs.get(j[1]);
+    if (!e) return send(res, 404, { error: 'job not found' });
+    if (req.method === 'DELETE') e.ctl.abort(); // 검색 취소: 그때까지의 결과는 job.result 로 받는다
+    return send(res, 200, e.job);
   }
   send(res, 404, { error: 'not found' });
 }
@@ -98,5 +105,5 @@ if (hasProxy && process.env.NODE_USE_ENV_PROXY === undefined) {
   for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => child.kill(sig));
   child.on('exit', (code) => process.exit(code ?? 0));
 } else {
-  server.listen(PORT, () => console.log(`http://localhost:${PORT}`));
+  server.listen(PORT, () => console.log(`http://localhost:${server.address().port}`));
 }

@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const { esc, venueLabel, usageCell, reviewCell, setReview, claimText, matches, csv } = window.RESULTS_UI;
+const { liveUpdater, esc, venueLabel, usageCell, reviewCell, setReview, claimText, matches, csv } = window.RESULTS_UI;
 const { t, pick } = I18N;
 // 서버 오류는 {ko,en} 객체일 수 있다 → 표시 시점의 언어로 변환
 const apiError = (m, fallback) => Object.assign(new Error(typeof m === 'string' ? m : pick(m) || fallback), { i18n: typeof m === 'object' ? m : null });
@@ -13,7 +13,7 @@ const api = async (url, opt) => {
 let statusFn = () => '', lastLogs = [], lastRes = null;
 const setStatus = (fn) => { statusFn = fn; $('status').textContent = fn(); };
 
-let page = 1, query = '';
+let page = 1, query = '', jobUrl = null;
 let companies = [], selected = new Set(), editing = null, results = [], dataset = {};
 
 async function init() {
@@ -73,7 +73,8 @@ $('selNone').onclick = () => { selected.clear(); renderCompanies(); };
 $('go').onclick = async () => {
   const missing = ['fromYear', 'dsName', 'dsUrl'].find((id) => !$(id).value.trim());
   if (missing) { $(missing).focus(); setStatus(() => t('needRequired')); return; }
-  $('go').disabled = true; $('resultCard').hidden = true;
+  const updater = liveUpdater($('rows'), (r) => showResults(r, 'live'));
+  $('go').disabled = true; $('resultCard').hidden = true; page = 1;
   $('bar').hidden = false; $('log').hidden = false; lastLogs = []; renderLog(); setStatus(() => t('running'));
   try {
     const { jobId } = await api('/api/search', { method: 'POST', body: {
@@ -81,28 +82,36 @@ $('go').onclick = async () => {
       dataset: { name: $('dsName').value.trim(), url: $('dsUrl').value.trim(), refArxiv: $('dsRef').value.trim(), keywords: $('dsKeywords').value.trim() },
     } });
     for (;;) {
+      if (!jobUrl) { jobUrl = '/api/jobs/' + jobId; $('stop').hidden = false; $('stop').disabled = false; }
       await new Promise((r) => setTimeout(r, 1200));
-      const j = await api('/api/jobs/' + jobId);
+      const j = await api(jobUrl);
       lastLogs = j.logs; renderLog();
       $('bar').firstElementChild.style.width = `${Math.round(j.percent * 100)}%`;
       if (j.status === 'error') throw apiError(j.error, 'error');
-      if (j.status === 'done') { showResults(j.result); break; }
+      if (j.status === 'running') { if (j.result) updater.push(j.result); continue; }
+      updater.stop();
+      const cancelled = j.status === 'cancelled', any = !cancelled || j.result?.results.length;
+      if (any) showResults(j.result, cancelled ? 'cancelled' : undefined); else $('resultCard').hidden = true;
+      setStatus(() => t(!cancelled ? 'done' : any ? 'cancelled' : 'cancelledNone'));
+      break;
     }
-    setStatus(() => t('done'));
-  } catch (err) { setStatus(() => t('errorPrefix', { msg: errText(err) })); }
-  $('go').disabled = false;
+  } catch (err) { updater.stop(); $('resultCard').hidden = true; setStatus(() => t('errorPrefix', { msg: errText(err) })); }
+  $('go').disabled = false; $('stop').hidden = true; jobUrl = null;
 };
+$('stop').onclick = () => { $('stop').disabled = true; if (jobUrl) api(jobUrl, { method: 'DELETE' }).catch(() => { $('stop').disabled = false; }); };
+$('cacheClear').onclick = async (e) => { try { await api('/api/cache', { method: 'DELETE' }); e.target.textContent = t('cacheCleared'); setTimeout(() => (e.target.textContent = t('cacheClear')), 1500); } catch (err) { alert(errText(err)); } };
 
 function renderLog() { $('log').textContent = lastLogs.map(pick).join('\n'); $('log').scrollTop = 1e9; }
 
 function renderMeta() {
   const res = lastRes; if (!res) return;
-  const parts = [t('metaSource', { src: pick(res.source) }), t('metaScanned', { n: res.scanned }) + (res.skipped ? ' ' + t('metaSkipped', { n: res.skipped }) : ''), t('metaSince', { y: res.fromYear }), t('metaNewest')];
+  const parts = [...(res.phase ? [t(res.phase === 'live' ? 'metaLive' : 'metaCancelled')] : []), t('metaSource', { src: pick(res.source) }), t('metaScanned', { n: res.scanned }) + (res.skipped ? ' ' + t('metaSkipped', { n: res.skipped }) : ''), t('metaSince', { y: res.fromYear }), t('metaNewest')];
   if (res.reference) parts.push(t('metaRef', { title: res.reference.title + (res.reference.arxiv ? ` (arXiv:${res.reference.arxiv})` : '') }), t('metaKw', { kw: res.keywords.join(', ') }));
   $('meta').textContent = parts.join(' · ');
 }
-function showResults(res) {
-  results = res.results; page = 1; lastRes = res;
+/** phase: 'live'(검색 중 중간 결과) / 'cancelled' / undefined(완료) */
+function showResults(res, phase) {
+  results = res.results; lastRes = { ...res, phase };
   renderMeta(); renderRows(); $('resultCard').hidden = false;
 }
 function renderRows() {

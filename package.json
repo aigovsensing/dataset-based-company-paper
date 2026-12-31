@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test test/*.test.js",
+    "e2e": "node --test test/e2e/app.e2e.js",
     "sync": "node scripts/sync-shared.js"
   },
   "engines": { "node": ">=20" },
