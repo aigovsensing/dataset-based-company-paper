@@ -1,6 +1,6 @@
 import { normalize, search, dedupe, classifyVenue } from './lib.js';
 import { createCache, idbStore } from './cache.js';
-import { EVIDENCE_VERSION } from './evidence.js';
+import { RULES_VERSION } from './evidence.js';
 import { createView } from './results-view.js';
 import { createConditions } from './conditions.js';
 
@@ -28,8 +28,8 @@ async function init() {
   const hit = await paperCache.get(lastKey()); // 같은 조건으로 마지막에 성공한 결과를 바로 보여준다
   if (hit && !stopCtl) { view.show(hit, 'saved', hit.savedAt); if (from !== 'link') view.status(() => t('savedLoaded', { date: new Date(hit.savedAt).toLocaleString() })); }
 }
-// 마지막으로 성공한 결과를 조건별로 저장한다. 활용 판정 규칙이 바뀌면(EVIDENCE_VERSION) 예전 결과는 쓰지 않는다.
-const lastKey = () => `last${EVIDENCE_VERSION}:${conditions.id()}`;
+// 마지막으로 성공한 결과를 조건별로 저장한다. 판정 규칙이 바뀌면(RULES_VERSION) 예전 결과는 쓰지 않는다.
+const lastKey = () => `last${RULES_VERSION}:${conditions.id()}`;
 /** 예전 버전은 결과를 localStorage 에 저장해 용량을 채울 수 있었다(검토 내용 저장 실패의 원인). 지금은 IndexedDB 를 쓰므로 지운다. */
 async function dropOldResults() { try { for (const k of Object.keys(localStorage)) if (k.startsWith('cache:')) localStorage.removeItem(k); } catch { /* 저장소 사용 불가 */ } }
 function render() {
@@ -66,7 +66,7 @@ $('go').onclick = async () => {
   if (missing) { $(missing).focus(); view.status(() => t('needRequired')); return; }
   const key = $('apiKey').value.trim(); store.set('apiKey', key); conditions.save();
   const saveAs = lastKey(), logs = []; // 검색 중에 입력란을 바꿔도 시작할 때의 조건으로 저장한다
-  const fromYear = Number($('fromYear').value), withVenue = (r) => ({ ...r, fromYear, results: dedupe(r.results.map((x) => ({ ...x, venueInfo: classifyVenue(x.venue) }))) });
+  const fromYear = Number($('fromYear').value), withVenue = (r) => ({ ...r, fromYear, results: dedupe(r.results.map((x) => ({ ...x, venueInfo: classifyVenue(x.venue, x) }))) });
   stopCtl = new AbortController(); view.begin(); view.canStop();
   try {
     if (!selected.size) throw new Error(t('needCompany'));

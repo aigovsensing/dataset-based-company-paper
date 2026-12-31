@@ -8,6 +8,11 @@ function pacer(gap) {
   let next = 0;
   return async () => { const now = Date.now(), at = Math.max(now, next); next = at + gap; if (at > now) await sleep(at - now); };
 }
+// 한 번에 하나씩 실행한다
+function oneByOne() {
+  let last = Promise.resolve();
+  return (f) => { const run = last.then(f); last = run.catch(() => {}); return run; };
+}
 
 export const openAlexAffiliation = (w) => (w?.authorships || []).flatMap((a) => [...(a.raw_affiliation_strings || []), ...(a.institutions || []).map((i) => i.display_name)]).filter(Boolean).join(' ; ');
 export const crossrefAffiliation = (m) => (m?.author || []).flatMap((a) => (a.affiliation || []).map((x) => x.name)).filter(Boolean).join(' ; ');
@@ -16,14 +21,20 @@ export const crossrefAffiliation = (m) => (m?.author || []).flatMap((a) => (a.af
 export const pickAffiliation = (header, doi) => header || doi || (header === undefined || doi === undefined ? undefined : '');
 
 /** doi → 소속 문자열. 등록된 소속이 없으면 '', 일시적 실패로 확인하지 못했으면 undefined */
-export function createDoiLookup({ apiKey = '', gap = 250, backoff = 1500 } = {}) {
-  const waitOa = pacer(gap), waitCr = pacer(gap);
+export function createDoiLookup({ apiKey = '', gap = 250, backoff = 1500, slow = 5000 } = {}) {
+  const waitOa = pacer(gap), waitCr = pacer(gap), single = oneByOne(); // Crossref 는 동시 접속을 1개만 허용한다
   let oaFails = 0; // 연속 실패가 이어지면 OpenAlex 는 건너뛴다
+  let crDown = 0; // 2 이상이면 Crossref 에 연결할 수 없는 환경으로 보고 건너뛴다 (한 건씩 부르므로 매번 기다리면 검색이 끝나지 않는다)
   async function getJson(url, wait) {
     for (let i = 0; i < 3; i++) {
       await wait();
+      const at = Date.now();
       let r;
-      try { r = await fetch(url, { signal: AbortSignal.timeout(15000) }); if (r.ok) return { data: await r.json() }; } catch { return { failed: true }; }
+      try { r = await fetch(url, { signal: AbortSignal.timeout(15000) }); if (r.ok) return { data: await r.json() }; } catch { // 연결 실패: 바로 끊긴 경우만 한 번 더 시도하고, 오래 기다리다 실패했으면 다시 기다리지 않는다
+        const late = Date.now() - at >= slow;
+        if (i || late) return { failed: true, down: late ? 2 : 1 };
+        await sleep(backoff); continue;
+      }
       if (r.status !== 429 && r.status < 500) return { data: null }; // 등록되지 않은 DOI
       if (i < 2) await sleep(backoff * (i + 1));
     }
@@ -40,7 +51,12 @@ export function createDoiLookup({ apiKey = '', gap = 250, backoff = 1500 } = {})
       const text = openAlexAffiliation(r.data);
       if (text) return text;
     }
-    const c = await getJson(`https://api.crossref.org/works/${id}`, waitCr);
+    const c = await single(async () => {
+      if (crDown >= 2) return { failed: true };
+      const r = await getJson(`https://api.crossref.org/works/${id}`, waitCr);
+      crDown = r.down ? crDown + r.down : 0;
+      return r;
+    });
     return crossrefAffiliation(c.data?.message) || (failed || c.failed ? undefined : '');
   };
 }

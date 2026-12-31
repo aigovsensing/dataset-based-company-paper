@@ -102,6 +102,21 @@ export function extractEvidence(text, keywords, maxSnippets = 2) {
   return { level, mentions, snippets: scored.filter((x) => level !== 'used' || x.used).slice(0, maxSnippets).map((x) => x.s) };
 }
 
+// 저장된 저자 블록의 버전. 아래 추출 규칙을 바꾸면 올린다.
+const HEADER_VERSION = 2;
+export const headerKey = (arxivId) => `h${HEADER_VERSION}:${arxivId}`;
+/** 저장된 검색 결과가 지금 규칙으로 만든 것인지 확인하는 값 */
+export const RULES_VERSION = `${EVIDENCE_VERSION}.${HEADER_VERSION}.1`; // 마지막 숫자: 회사 판별(companies.js)·학회 분류(venue.js) 규칙
+
+// 회사 이름이 있어도 소속이 아닌 문장: 연구비·수상, "이 논문은 그 회사와 관계없다"
+const NOT_AFFILIATION = /\b(?:grants?|awards?|awarded|fellowships?|funded|funding|sponsor\w*|supported by|gifts?|donat\w+)\b|\bnot\s+(?:\w+\s+)?(?:associated|affiliated|related|connected)\b/i;
+/** arXiv HTML → 저자·소속 블록. 논문 제목("Benchmarking Google Embeddings")과 초록 이후의 본문은 소속이 아니므로 뺀다 */
+export function headerText(html) {
+  const cut = html.search(/<(?:div|section)[^>]*\bltx_(?:abstract|section)\b/i);
+  const top = (cut > 0 ? html.slice(0, cut) : html).replace(/<h1[^>]*\bltx_title_document\b[\s\S]*?<\/h1>/i, '\n');
+  return authorBlock(htmlToText(top)).split('\n').flatMap((l) => l.split(/(?<=[a-z)]\.)\s+(?=[A-Z])/)).filter((l) => !NOT_AFFILIATION.test(l)).join('\n');
+}
+
 export function authorBlock(text) {
   const mk = /arXiv:\d{4}\.\d{4,5}v?\d* \[/.exec(text.slice(0, 8000));
   const rest = text.slice(mk ? mk.index : 0, (mk ? mk.index : 0) + 6000);
@@ -139,7 +154,7 @@ export async function fetchArxivHeader(arxivId, { limit = 80000 } = {}) {
       if (i >= 0 && html.length > i + 1500) break;
     }
     reader.cancel().catch(() => {});
-    return authorBlock(htmlToText(html));
+    return headerText(html);
   } catch { return undefined; }
 }
 

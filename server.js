@@ -9,7 +9,7 @@ import { loadCompanies, updateCompanies } from './lib/companies.js';
 import { runSearch, DEFAULT_DATASET } from './lib/search.js';
 import { createCache } from './docs/cache.js';
 import { fileStore } from './lib/cache-store.js';
-import { EVIDENCE_VERSION } from './docs/evidence.js';
+import { RULES_VERSION } from './docs/evidence.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(__dirname, 'public') + path.sep;
@@ -37,7 +37,7 @@ async function api(req, res, url) {
   const p = url.pathname;
   if (req.method === 'GET' && p === '/api/config') {
     const year = new Date().getFullYear();
-    return send(res, 200, { currentYear: year, defaultFromYear: year - 3, rules: EVIDENCE_VERSION, dataset: DEFAULT_DATASET });
+    return send(res, 200, { currentYear: year, defaultFromYear: year - 3, rules: RULES_VERSION, dataset: DEFAULT_DATASET });
   }
   if (p === '/api/companies') {
     if (req.method === 'GET') return send(res, 200, await loadCompanies());

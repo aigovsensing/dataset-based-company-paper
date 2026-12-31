@@ -59,7 +59,7 @@ export function createView() {
     pager(pages);
     $('rows').innerHTML = all.slice(start, start + size).map((r, i) => {
       const n = results.indexOf(r), v = r.venueInfo;
-      return `<tr><td class="no">${all.length - start - i}</td><td>${esc(UI.venueLabel(r))}${!v.official ? `<br><span class="badge">${esc(t('notOfficial'))}</span>` : v.abbr !== v.name ? `<br><small>${esc(v.name)}</small>` : ''}</td>
+      return `<tr><td class="no">${all.length - start - i}</td><td>${esc(UI.venueLabel(r))}${!v.official ? `<br><span class="badge">${esc(t(v.unknown ? 'venueUnknown' : 'notOfficial'))}</span>` : (v.abbr !== v.name ? `<br><small>${esc(v.name)}</small>` : '') + (v.workshop ? `<br><span class="badge">${esc(t('workshop'))}</span>` : '')}</td>
       <td>${esc(r.title)} (${esc(r.year)})</td><td>${esc(r.companies.join(', '))}</td><td>${links(r)}</td>
       <td>${esc(r.dataset)}</td><td>${UI.usageCell(r)}</td><td>${UI.reviewCell(r, n)}</td><td><button data-copy="${n}">${esc(t('copy'))}</button></td></tr>`;
     }).join('') || `<tr><td colspan="9">${esc(t('none'))}</td></tr>`;

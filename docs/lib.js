@@ -1,7 +1,9 @@
 // 브라우저 전용 로직 (서버 없이 OpenAlex 를 직접 호출). GitHub Pages(docs/) 용.
 export { classifyVenue } from './venue.js';
+import { buildMatchers, matchCompanies } from './companies.js';
+export { buildMatchers, matchCompanies };
 import { createCache, memoryStore, abortable } from './cache.js';
-import { EVIDENCE_VERSION, fetchArxivHeader, fetchArxivEvidence, parseArxivId, arxivFromUrl, readmeUrls, mostMentionedArxiv, arxivIdFrom } from './evidence.js';
+import { EVIDENCE_VERSION, headerKey, fetchArxivHeader, fetchArxivEvidence, parseArxivId, arxivFromUrl, readmeUrls, mostMentionedArxiv, arxivIdFrom } from './evidence.js';
 import { createDoiLookup, openAlexAffiliation, pickAffiliation } from './affiliation.js';
 
 // 화면에 보이는 메시지는 {ko, en} 쌍으로 만들어 브라우저가 현재 언어로 고른다.
@@ -9,8 +11,6 @@ export const L = (ko, en) => ({ ko, en });
 export class I18nError extends Error {
   constructor(ko, en, extra = {}) { super(en ?? ko); this.i18n = { ko, en: en ?? ko }; Object.assign(this, extra); }
 }
-
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export function normalize(list) {
   const seen = new Set();
@@ -22,12 +22,6 @@ export function normalize(list) {
     return { name, aliases: [...new Set([name, ...(c.aliases || [])].map((a) => String(a).trim()).filter(Boolean))] };
   });
 }
-export const buildMatchers = (companies) => companies.map((c) => ({
-  name: c.name,
-  re: new RegExp(`(^|[^\\p{L}\\p{N}])(${c.aliases.map(escapeRe).join('|')})(?![\\p{L}\\p{N}])`, 'iu'),
-}));
-export const matchCompanies = (text, ms) => (text ? ms.filter((m) => m.re.test(text)).map((m) => m.name) : []);
-
 const norm = (t = '') => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 async function getJson(url, tries = 3) {
@@ -212,7 +206,7 @@ async function searchFallback({ fromYear, ds, matchers, apiKey, log, progress, s
   await Promise.all([
     // HTML 판이 없는 arXiv 논문은 DOI 로 한 번 더 확인
     mapPool(withArxiv, 6, async (c) => {
-      const header = await cache.through(`h:${c.arxivId}`, () => fetchArxivHeader(c.arxivId));
+      const header = await cache.through(headerKey(c.arxivId), () => fetchArxivHeader(c.arxivId));
       await check(c, header || pickAffiliation(header, await lookup(c.doi || `10.48550/arXiv.${c.arxivId}`)));
     }, signal),
     mapPool(noArxiv, 4, async (c) => check(c, await lookup(c.doi)), signal),

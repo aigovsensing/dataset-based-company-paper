@@ -132,7 +132,7 @@
 <h1>${esc(t('docTitle', { ds: list[0].dataset }))}</h1>
 <p>${esc(t('docSummary', { date, n: list.length, official, y: fromYear }))}${reference?.arxiv ? `<br>${esc(t('metaRef', { title: `${reference.title} (arXiv:${reference.arxiv})` }))}` : ''}</p>
 ${list.map((r, i) => `<h2>${i + 1}. ${esc(r.title)} (${esc(r.year)})</h2>
-<table>${row('claimVenue', esc(venueLabel(r)) + (r.venueInfo.official ? (r.venueInfo.name !== r.venueInfo.abbr ? ` — ${esc(r.venueInfo.name)}` : '') : `<br><span class="warn">${esc(t('claimNote'))}</span>`))}${row('claimCompany', esc(r.companies.join(', ')))}${row('claimLink', link(r.url) + (r.publishedUrl && r.publishedUrl !== r.url ? `<br>${esc(t('publishedLink'))}: ${link(r.publishedUrl)}` : ''))}${row('claimDataset', esc(r.dataset))}${row('claimUsage', esc(claimUsage(r)).replace(/\n\s*/g, '<br>'))}</table>`).join('\n')}
+<table>${row('claimVenue', esc(venueLabel(r)) + (r.venueInfo.official ? (r.venueInfo.name !== r.venueInfo.abbr ? ` — ${esc(r.venueInfo.name)}` : '') + (r.venueInfo.workshop ? `<br><span class="warn">${esc(t('workshop'))}</span>` : '') : `<br><span class="warn">${esc(t('claimNote'))}</span>`))}${row('claimCompany', esc(r.companies.join(', ')))}${row('claimLink', link(r.url) + (r.publishedUrl && r.publishedUrl !== r.url ? `<br>${esc(t('publishedLink'))}: ${link(r.publishedUrl)}` : ''))}${row('claimDataset', esc(r.dataset))}${row('claimUsage', esc(claimUsage(r)).replace(/\n\s*/g, '<br>'))}</table>`).join('\n')}
 </body></html>
 `;
   }

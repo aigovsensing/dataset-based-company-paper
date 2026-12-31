@@ -58,7 +58,7 @@ test('종료 신호를 받으면 조회한 정보를 저장하고 정상 종료�
     const { body } = await s.call('/api/search', 'POST', search('2307.00001'));
     for (let i = 0; i < 100 && (await s.call(`/api/jobs/${body.jobId}`)).body.status === 'running'; i++) await new Promise((r) => setTimeout(r, 30));
     assert.equal(await s.stop(), 0);
-    assert.ok(existsSync(s.file('cache.json'))); assert.ok(JSON.parse(readFileSync(s.file('cache.json'), 'utf8'))['h:2406.00001']);
+    assert.ok(existsSync(s.file('cache.json'))); assert.ok(JSON.parse(readFileSync(s.file('cache.json'), 'utf8'))['h2:2406.00001']);
   } finally { s.clean(); }
 });
 
