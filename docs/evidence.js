@@ -1,10 +1,11 @@
 // 브라우저용 arXiv 본문 처리. arxiv.org/html 은 CORS(access-control-allow-origin: *)를 허용하므로
-// 서버 없이도 저자·소속 블록과 데이터셋 활용 근거 문장을 읽을 수 있다. (lib/evidence.js 의 순수 함수와 동일 로직)
+// 서버 없이도 저자·소속 블록과 데이터셋 활용 근거 문장을 읽을 수 있다. 순수 함수는 서버(lib/evidence.js)도 그대로 가져다 쓴다.
 const ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&nbsp;': ' ', '&apos;': "'" };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function htmlToText(html) {
   return html
+    .replace(/<section[^>]*ltx_bibliography[\s\S]*?<\/section>/gi, ' ') // 참고문헌의 논문 제목이 활용 근거로 잡히지 않게 제거
     .replace(/<(script|style|svg|math)[\s\S]*?<\/\1>/gi, ' ')
     .replace(/<\/(p|div|h\d|li|tr|section|br)>/gi, '\n')
     .replace(/<[^>]*>?/g, ' ') // 스트리밍으로 잘린 마지막 태그도 제거
@@ -22,6 +23,12 @@ export function keywordRegex(keywords) {
 
 const USE_HINT = /evaluat|benchmark|tasks?\b|datasets?|train|test|results?|experiment|fine-?tun/i;
 
+// 저자가 직접 사용했다는 표현("we evaluate…", "trained on…")이 키워드와 같은 문장에 있어야 활용 문구 후보로 본다.
+const VERB = '(?:evaluat|us(?:e[sd]?|ing)\\b|train|test(?:ed|ing|s)?\\b|fine-?tun|report|benchmark|experiment|conduct|adopt|employ|achiev|outperform|obtain)';
+const USED = [new RegExp(`\\b(?:we|our)\\b[^.;]*\\b${VERB}`, 'i'), /\b(?:evaluated|trained|tested|fine-?tuned|benchmarked|validated)\s+(?:on|using|with)\b/i, /\b(?:experiments?|evaluations?|results?)\s+on\b/i];
+export const isUsageSentence = (s) => USED.some((re) => re.test(s));
+
+/** level: used(활용 문구 후보) / mentioned(언급만) / none(참고문헌 외 본문에 언급 없음) */
 export function extractEvidence(text, keywords, maxSnippets = 2) {
   const re = keywordRegex(keywords);
   const refIdx = text.lastIndexOf('\nReferences');
@@ -30,9 +37,10 @@ export function extractEvidence(text, keywords, maxSnippets = 2) {
   const hits = sentences.filter((s) => re.test(s) && s.length > 25 && s.length < 600);
   const mentions = (body.match(new RegExp(re.source, 'gi')) || []).length;
   const scored = hits
-    .map((s) => ({ s: s.trim(), score: (USE_HINT.test(s) ? 2 : 0) + (/we (evaluate|use|train|test|report|conduct)/i.test(s) ? 2 : 0) + (/\d+\s+(tasks|datasets)/i.test(s) ? 1 : 0) }))
+    .map((s) => ({ s: s.trim(), score: (USE_HINT.test(s) ? 2 : 0) + (/we (evaluate|use|train|test|report|conduct)/i.test(s) ? 2 : 0) + (/\d+\s+(tasks|datasets)/i.test(s) ? 1 : 0) + (isUsageSentence(s) ? 10 : 0) }))
     .sort((a, b) => b.score - a.score);
-  return { mentions, snippets: scored.slice(0, maxSnippets).map((x) => x.s) };
+  const level = scored.some((x) => isUsageSentence(x.s)) ? 'used' : mentions ? 'mentioned' : 'none';
+  return { level, mentions, snippets: scored.slice(0, maxSnippets).map((x) => x.s) };
 }
 
 export function authorBlock(text) {

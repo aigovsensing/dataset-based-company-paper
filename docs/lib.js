@@ -1,6 +1,7 @@
 // 브라우저 전용 로직 (서버 없이 OpenAlex 를 직접 호출). GitHub Pages(docs/) 용.
 export { classifyVenue } from './venue.js';
-import { fetchArxivHeader, fetchArxivEvidence, parseArxivId, arxivFromUrl, readmeUrls, mostMentionedArxiv } from './evidence.js';
+import { fetchArxivHeader, fetchArxivEvidence, parseArxivId, arxivFromUrl, readmeUrls, mostMentionedArxiv, arxivIdFrom } from './evidence.js';
+import { createDoiLookup, openAlexAffiliation } from './affiliation.js';
 
 // 화면에 보이는 메시지는 {ko, en} 쌍으로 만들어 브라우저가 현재 언어로 고른다.
 export const L = (ko, en) => ({ ko, en });
@@ -26,7 +27,6 @@ export const buildMatchers = (companies) => companies.map((c) => ({
 }));
 export const matchCompanies = (text, ms) => (text ? ms.filter((m) => m.re.test(text)).map((m) => m.name) : []);
 
-const arxivIdFrom = (s = '') => (String(s).match(/arxiv(?:\.org\/(?:abs|pdf)\/|[:.]\s*)?(\d{4}\.\d{4,5})/i) || [])[1] || null;
 const norm = (t = '') => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 async function getJson(url, tries = 3) {
@@ -59,7 +59,9 @@ async function readmeArxiv(url) {
     } catch { /* 다음 후보 */ }
   }
   return null;
-}const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function mapPool(items, limit, fn) {
   let i = 0;
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => { while (i < items.length) { const idx = i++; await fn(items[idx], idx); } }));
@@ -68,14 +70,20 @@ async function mapPool(items, limit, fn) {
 // ---- Semantic Scholar (GET 만 CORS 허용, 키 없이 사용 가능). OpenAlex 한도 소진 시 대체 경로 ----
 const S2 = 'https://api.semanticscholar.org/graph/v1';
 async function s2Json(url) {
-  for (let i = 0; i < 6; i++) {
+  const tries = 8; // 키 없이 쓰면 429 가 잦지만 금방 풀리므로 짧은 간격으로 여러 번 시도한다
+  let limited = false;
+  for (let i = 0; i < tries; i++) {
     let r = null;
     try { r = await fetch(url); } catch { /* 재시도 */ }
     if (r?.ok) return r.json();
     if (r && r.status < 500 && r.status !== 429) throw new Error(`Semantic Scholar HTTP ${r.status}`);
-    await sleep(Math.min(2000 * 2 ** i, 20000));
+    if (r) limited = true;
+    if (i < tries - 1) await sleep(Math.min(1500 * 1.5 ** i, 8000));
   }
-  throw new I18nError('Semantic Scholar 요청이 제한되었습니다. 잠시 후 다시 시도하세요.', 'Semantic Scholar is rate-limiting requests. Please try again shortly.');
+  // 429 응답에는 CORS 헤더가 없어 브라우저에서는 연결 실패와 똑같이 보인다. no-cors 요청은 서버에 닿기만 하면 성공하므로 이것으로 구분한다.
+  if (!limited) limited = await fetch(url, { mode: 'no-cors' }).then(() => true, () => false);
+  if (limited) throw new I18nError('Semantic Scholar 요청이 제한되었습니다. 잠시 후 다시 시도하세요.', 'Semantic Scholar is rate-limiting requests. Please try again shortly.');
+  throw new I18nError('Semantic Scholar 에 연결할 수 없습니다. 네트워크·프록시·방화벽 설정을 확인하세요.', 'Cannot reach Semantic Scholar. Check your network, proxy or firewall settings.');
 }
 async function s2Match(name, keywords) {
   for (const query of new Set([name, ...name.split(/[()]/).map((x) => x.trim()).filter((x) => x.length >= 4)])) {
@@ -108,7 +116,6 @@ export async function resolveReference(input, q, log) {
   throw new I18nError('기준 논문을 자동으로 찾지 못했습니다. 고급 옵션의 "기준 논문 arXiv ID"를 입력해 주세요.', 'Could not find the reference paper automatically. Please enter the "Reference paper arXiv ID" in Advanced options.');
 }
 
-const affText = (w) => (w.authorships || []).flatMap((a) => [...(a.raw_affiliation_strings || []), ...(a.institutions || []).map((i) => i.display_name)]).join(' ; ');
 const nonArxiv = (u) => u && !/arxiv\.org/i.test(u);
 const toItem = (c, companies, ds) => ({
   title: c.title, year: c.year, date: c.date, companies, doi: c.doi, arxivId: c.arxivId,
@@ -138,7 +145,7 @@ async function searchOpenAlex({ fromYear, ds, matchers, q, log, progress }) {
     const total = r.meta?.count ?? 0;
     for (const w of r.results || []) {
       scanned++;
-      const cs = matchCompanies(affText(w), matchers);
+      const cs = matchCompanies(openAlexAffiliation(w), matchers);
       if (!cs.length) continue;
       const locs = [w.primary_location, ...(w.locations || [])].filter(Boolean);
       const axLoc = locs.find((l) => /arxiv\.org/i.test(l.landing_page_url || ''));
@@ -160,7 +167,7 @@ async function searchOpenAlex({ fromYear, ds, matchers, q, log, progress }) {
 }
 
 // 경로 2: Semantic Scholar 인용 목록 + arXiv HTML 본문 헤더(저자·소속). 모두 브라우저에서 직접 호출 가능한 GET.
-async function searchFallback({ fromYear, ds, matchers, log, progress }) {
+async function searchFallback({ fromYear, ds, matchers, apiKey, log, progress }) {
   const fields = 'title,year,venue,publicationVenue,publicationDate,externalIds,journal,openAccessPdf';
   const cands = [];
   for (let offset = 0; offset < 9500; offset += 500) {
@@ -183,18 +190,23 @@ async function searchFallback({ fromYear, ds, matchers, log, progress }) {
     progress(0.2 * Math.min(1, (offset + 500) / 5000));
     if (!r.next) break;
   }
-  const withArxiv = cands.filter((c) => c.arxivId), skipped = cands.length - withArxiv.length;
-  log(L(`arXiv 본문에서 소속 확인 중: ${withArxiv.length}건${skipped ? ` (arXiv ID 없는 ${skipped}건은 소속 확인 불가로 제외)` : ''}`, `Checking affiliations in arXiv papers: ${withArxiv.length}${skipped ? ` (${skipped} without an arXiv ID excluded: affiliation unavailable)` : ''}`));
-  const found = [];
-  let done = 0;
-  await mapPool(withArxiv, 6, async (c) => {
-    const header = await fetchArxivHeader(c.arxivId);
-    const cs = matchCompanies(header || '', matchers);
+  const withArxiv = cands.filter((c) => c.arxivId), noArxiv = cands.filter((c) => !c.arxivId);
+  log(L(`소속 확인 중: arXiv 본문 ${withArxiv.length}건, DOI 조회 ${noArxiv.length}건`, `Checking affiliations: ${withArxiv.length} via arXiv papers, ${noArxiv.length} via DOI lookup`));
+  const found = [], lookup = createDoiLookup({ apiKey });
+  let done = 0, skipped = 0;
+  const check = (c, text) => {
+    if (!text) skipped++;
+    const cs = matchCompanies(text, matchers);
     if (cs.length) found.push(toItem(c, cs, ds));
-    progress(0.2 + 0.5 * (++done / withArxiv.length));
-    if (done % 50 === 0 || done === withArxiv.length) log(L(`arXiv 본문 확인 ${done} / ${withArxiv.length}, Major Company ${found.length}건`, `arXiv papers checked ${done} / ${withArxiv.length}, ${found.length} from Major Companies`));
-  });
-  return { source: L('Semantic Scholar + arXiv 본문 헤더', 'Semantic Scholar + arXiv paper headers'), scanned: cands.length, skipped, found };
+    progress(0.2 + 0.5 * (++done / cands.length));
+    if (done % 50 === 0 || done === cands.length) log(L(`소속 확인 ${done} / ${cands.length}, Major Company ${found.length}건`, `Affiliations checked ${done} / ${cands.length}, ${found.length} from Major Companies`));
+  };
+  await Promise.all([
+    // HTML 판이 없는 arXiv 논문은 DOI 로 한 번 더 확인
+    mapPool(withArxiv, 6, async (c) => check(c, (await fetchArxivHeader(c.arxivId)) || (await lookup(c.doi || `10.48550/arXiv.${c.arxivId}`)))),
+    mapPool(noArxiv, 4, async (c) => check(c, await lookup(c.doi))),
+  ]);
+  return { source: L('Semantic Scholar + arXiv 본문·DOI 소속 조회', 'Semantic Scholar + arXiv papers / DOI affiliation lookup'), scanned: cands.length, skipped, found };
 }
 
 export async function search({ fromYear, companies, dataset, apiKey, log, progress }) {
@@ -206,7 +218,7 @@ export async function search({ fromYear, companies, dataset, apiKey, log, progre
   };
   const ds = await resolveReference(dataset, q, log);
   const matchers = buildMatchers(companies);
-  const ctx = { fromYear, ds, matchers, q, log, progress };
+  const ctx = { fromYear, ds, matchers, q, apiKey, log, progress };
   let out;
   try { out = await searchOpenAlex(ctx); }
   catch (e) {
@@ -225,11 +237,14 @@ export async function search({ fromYear, companies, dataset, apiKey, log, progre
   return { source: out.source, scanned: out.scanned, skipped: out.skipped, results: out.found, reference: { title: ds.refTitle, arxiv: ds.refArxiv }, keywords: ds.keywords };
 }
 
+// 같은 제목의 출판본과 preprint 를 합친다: 출판본을 대표로 두되 arXiv 본문에서 얻은 근거·소속은 유지한다.
 export function dedupe(items) {
   const m = new Map();
   for (const it of items) {
     const k = norm(it.title), p = m.get(k);
-    if (!p || (!p.venueInfo.official && it.venueInfo.official)) m.set(k, it);
+    if (!p) { m.set(k, it); continue; }
+    const [win, other] = !p.venueInfo.official && it.venueInfo.official ? [it, p] : [p, it];
+    m.set(k, { ...win, arxivId: win.arxivId || other.arxivId || null, evidence: win.evidence || other.evidence || null, companies: [...new Set([...(win.companies || []), ...(other.companies || [])])] });
   }
   return [...m.values()].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 }

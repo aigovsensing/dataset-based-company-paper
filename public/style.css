@@ -32,3 +32,5 @@ header{position:relative}.langsw{position:absolute;top:16px;right:16px;display:f
 .langsw button{border:0;border-radius:0;padding:5px 12px;background:var(--card)}.langsw button[aria-pressed=true]{background:var(--ac);color:#fff}
 header h1{padding-right:170px}@media (max-width:600px){header h1{padding-right:0;padding-top:34px}}
 .req{align-self:flex-start}
+td select{max-width:130px}input.note{width:130px;margin-top:4px;padding:5px 6px;font-size:12.5px}
+button[data-copy]{min-width:88px;padding:6px 8px;font-size:12.5px;word-break:keep-all}

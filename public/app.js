@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const esc = (s = '') => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const { esc, venueLabel, usageCell, reviewCell, setReview, claimText, matches, csv } = window.RESULTS_UI;
 const { t, pick } = I18N;
 // 서버 오류는 {ko,en} 객체일 수 있다 → 표시 시점의 언어로 변환
 const apiError = (m, fallback) => Object.assign(new Error(typeof m === 'string' ? m : pick(m) || fallback), { i18n: typeof m === 'object' ? m : null });
@@ -94,18 +94,6 @@ $('go').onclick = async () => {
 };
 
 function renderLog() { $('log').textContent = lastLogs.map(pick).join('\n'); $('log').scrollTop = 1e9; }
-const claimText = (r) => {
-  const co = r.companies.join(', ');
-  const q = r.evidence?.snippets?.[0];
-  return `* ${t('claimVenue')}: ${venueLabel(r)}
-   * ${t('claimNote')}
-* ${t('claimTitle')}: ${r.title} (${r.year})
-* ${t('claimCompany')}: ${co}
-* ${t('claimLink')}: ${r.url}
-* ${t('claimDataset')}: ${r.dataset}
-* ${t('claimUsage')}: ${t('claimUsageText', { co, ds: r.dataset })}${q ? `\n    ${t('claimQuote', { q })}` : ''}`;
-};
-const venueLabel = (r) => `${r.venueInfo.abbr} (${r.year})`;
 
 function renderMeta() {
   const res = lastRes; if (!res) return;
@@ -121,19 +109,15 @@ function renderRows() {
   const all = filtered(), size = Number($('pageSize').value) || 20;
   const pages = Math.max(1, Math.ceil(all.length / size)); page = Math.min(page, pages);
   const start = (page - 1) * size, list = all.slice(start, start + size);
-  $('resCount').textContent = query || $('onlyOfficial').checked ? t('countFiltered', { n: all.length, total: results.length }) : t('countAll', { n: all.length });
+  $('resCount').textContent = query || $('onlyOfficial').checked || $('fUsage').value || $('fReview').value ? t('countFiltered', { n: all.length, total: results.length }) : t('countAll', { n: all.length });
   renderPager(pages);
   $('rows').innerHTML = list.map((r, i) => {
-    const ev = r.evidence;
-    const use = ev?.snippets?.length
-      ? `${esc(t('usageFound', { co: r.companies.join(', '), n: ev.mentions }))}<blockquote>“${esc(ev.snippets.join(' … '))}”</blockquote>`
-      : `<span class="badge">${esc(t('usageUnknown'))}</span>`;
     return `<tr><td class="no">${all.length - start - i}</td><td>${esc(venueLabel(r))}${r.venueInfo.official ? '' : `<br><span class="badge">${esc(t('notOfficial'))}</span>`}
       ${r.venueInfo.official && r.venueInfo.abbr !== r.venueInfo.name ? `<br><small>${esc(r.venueInfo.name)}</small>` : ''}</td>
       <td>${esc(r.title)} (${esc(r.year)})</td><td>${esc(r.companies.join(', '))}</td>
       <td><a href="${esc(r.url)}" target="_blank" rel="noopener" title="${esc(r.url)}">${esc(linkLabel(r.url))}</a>${mainPdf(r) ? ` · <a href="${esc(mainPdf(r))}" target="_blank" rel="noopener" title="${esc(mainPdf(r))}">PDF</a>` : ''}${r.publishedUrl && r.publishedUrl !== r.url ? `<br><a href="${esc(r.publishedUrl)}" target="_blank" rel="noopener" title="${esc(r.publishedUrl)}">${esc(t('publishedLink'))} (${esc(linkLabel(r.publishedUrl))})</a>${r.publishedPdf ? ` · <a href="${esc(r.publishedPdf)}" target="_blank" rel="noopener" title="${esc(r.publishedPdf)}">PDF</a>` : ''}` : ''}</td>
-      <td>${esc(r.dataset)}</td><td>${use}</td><td><button data-copy="${results.indexOf(r)}">${esc(t('copy'))}</button></td></tr>`;
-  }).join('') || `<tr><td colspan="8">${esc(t('none'))}</td></tr>`;
+      <td>${esc(r.dataset)}</td><td>${usageCell(r)}</td><td>${reviewCell(r, results.indexOf(r))}</td><td><button data-copy="${results.indexOf(r)}">${esc(t('copy'))}</button></td></tr>`;
+  }).join('') || `<tr><td colspan="9">${esc(t('none'))}</td></tr>`;
 }
 
 // 표에는 짧은 이름만 보여주고(링크·복사 텍스트는 전체 URL 유지), 전체 주소는 마우스를 올리면 title 로 표시
@@ -155,6 +139,7 @@ function filtered() {
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   return results.filter((r) => {
     if ($('onlyOfficial').checked && !r.venueInfo.official) return false;
+    if (!matches(r, { usage: $('fUsage').value, review: $('fReview').value })) return false;
     if (!terms.length) return true;
     const hay = [r.title, r.year, r.companies.join(' '), r.venueInfo.abbr, r.venueInfo.name, r.url, r.dataset, ...(r.evidence?.snippets || [])].join(' ').toLowerCase();
     return terms.every((t) => hay.includes(t));
@@ -172,17 +157,21 @@ $('pager').addEventListener('click', (e) => { const p = Number(e.target.dataset.
 $('pageSize').onchange = () => { page = 1; renderRows(); };
 let qTimer; $('q').oninput = (e) => { clearTimeout(qTimer); qTimer = setTimeout(() => { query = e.target.value.trim(); page = 1; renderRows(); }, 200); };
 $('qClear').onclick = () => { $('q').value = ''; query = ''; page = 1; renderRows(); };
-$('onlyOfficial').onchange = renderRows;
+for (const id of ['onlyOfficial', 'fUsage', 'fReview']) $(id).onchange = () => { page = 1; renderRows(); };
+$('rows').addEventListener('change', (e) => {
+  const { review, note } = e.target.dataset;
+  if (review != null) setReview(results[review], { status: e.target.value });
+  else if (note != null) setReview(results[note], { note: e.target.value.trim() });
+  if (review != null && $('fReview').value) renderRows(); // 검토 상태로 거르는 중이면 목록 갱신
+});
 $('rows').addEventListener('click', async (e) => {
   const i = e.target.dataset.copy; if (i == null) return;
   await navigator.clipboard.writeText(claimText(results[i])); e.target.textContent = t('copied');
   setTimeout(() => (e.target.textContent = t('copy')), 1500);
 });
 $('csv').onclick = () => {
-  const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
-  const rows = [['venue', 'year', 'title', 'companies', 'url', 'dataset', 'evidence'], ...results.map((r) => [venueLabel(r), r.year, r.title, r.companies.join('; '), r.url, r.dataset, r.evidence?.snippets?.[0] || ''])];
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob(['﻿' + rows.map((r) => r.map(q).join(',')).join('\n')], { type: 'text/csv' }));
+  a.href = URL.createObjectURL(new Blob([csv(results)], { type: 'text/csv' }));
   a.download = 'papers.csv'; a.click();
 };
 I18N.onChange(() => {

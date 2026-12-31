@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "sync": "node scripts/sync-shared.js"
   },
   "engines": { "node": ">=20" },
   "license": "MIT"

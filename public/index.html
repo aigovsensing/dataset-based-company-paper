@@ -36,13 +36,15 @@
 
   <section class="card" id="resultCard" hidden>
     <div class="row between"><h2><span data-i18n="results"></span> <span id="resCount"></span></h2>
-      <div class="row"><label class="inline"><input type="checkbox" id="onlyOfficial"> <span data-i18n="onlyOfficial"></span></label>
+      <div class="row"><select id="fUsage" aria-label="usage"><option value="" data-i18n="fUsageAll"></option><option value="used" data-i18n="fUsageUsed"></option></select>
+      <select id="fReview" aria-label="review"><option value="" data-i18n="fReviewAll"></option><option value="todo" data-i18n="fReviewTodo"></option><option value="ok" data-i18n="fReviewOk"></option><option value="no" data-i18n="fReviewNo"></option></select>
+      <label class="inline"><input type="checkbox" id="onlyOfficial"> <span data-i18n="onlyOfficial"></span></label>
       <button id="csv" class="ghost" data-i18n="csv"></button></div></div>
     <p id="meta" class="sub"></p>
     <div class="row between toolbar"><div class="row"><input id="q" type="search" data-i18n-ph="searchPh" size="36"><button id="qClear" class="ghost" data-i18n="clear"></button></div>
       <label class="inline"><span data-i18n="perPageA"></span>&nbsp;<select id="pageSize"><option>10</option><option selected>20</option><option>30</option><option>50</option><option>70</option><option>100</option><option>200</option></select>&nbsp;<span data-i18n="perPageB"></span></label></div>
     <div class="scroll"><table><thead><tr>
-      <th data-i18n="thNo"></th><th data-i18n="thVenue"></th><th data-i18n="thPaper"></th><th data-i18n="thCompany"></th><th data-i18n="thLink"></th><th data-i18n="thDataset"></th><th data-i18n="thUsage"></th><th></th>
+      <th data-i18n="thNo"></th><th data-i18n="thVenue"></th><th data-i18n="thPaper"></th><th data-i18n="thCompany"></th><th data-i18n="thLink"></th><th data-i18n="thDataset"></th><th data-i18n="thUsage"></th><th data-i18n="thReview"></th><th></th>
     </tr></thead><tbody id="rows"></tbody></table></div>
     <nav id="pager" class="pager"></nav>
   </section>
@@ -57,6 +59,7 @@
   </section>
 </main>
 <script src="i18n.js"></script>
+<script src="results-ui.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

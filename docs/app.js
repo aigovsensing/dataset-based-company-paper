@@ -4,7 +4,7 @@ const { t, pick } = window.I18N;
 const errText = (e) => (e.i18n ? pick(e.i18n) : e.message);
 let statusFn = () => '', lastLogs = [], lastRes = null;
 const setStatus = (fn) => { statusFn = fn; $('status').textContent = fn(); };
-const esc = (s = '') => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const { esc, venueLabel, usageCell, reviewCell, setReview, claimText, matches, csv } = window.RESULTS_UI;
 const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 let page = 1, query = '';
 let companies = [], selected = new Set(), editing = null, results = [];
@@ -45,12 +45,6 @@ $('reset').onclick = async () => { companies = await defaults(); selected = new 
 $('exp').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(companies, null, 2) + '\n'], { type: 'application/json' })); a.download = 'major-company-list.json'; a.click(); };
 $('imp').onclick = () => $('impFile').click();
 $('impFile').onchange = async (e) => { try { companies = normalize(JSON.parse(await e.target.files[0].text())); selected = new Set(companies.map((c) => c.name)); persist(); render(); } catch (err) { alert(t('importFail', { msg: errText(err) })); } };
-
-const venueLabel = (r) => `${r.venueInfo.abbr} (${r.year})`;
-const claim = (r) => {
-  const co = r.companies.join(', '), q = r.evidence?.snippets?.[0];
-  return `* ${t('claimVenue')}: ${venueLabel(r)}\n   * ${t('claimNote')}\n* ${t('claimTitle')}: ${r.title} (${r.year})\n* ${t('claimCompany')}: ${co}\n* ${t('claimLink')}: ${r.url}\n* ${t('claimDataset')}: ${r.dataset}\n* ${t('claimUsage')}: ${q ? t('claimUsageText', { co, ds: r.dataset }) + `\n    ${t('claimQuote', { q })}` : t('claimUsageDocs', { ds: r.dataset })}`;
-};
 
 $('go').onclick = async () => {
   const missing = ['fromYear', 'dsName', 'dsUrl'].find((id) => !$(id).value.trim());
@@ -98,12 +92,12 @@ function rows() {
   const all = filtered(), size = Number($('pageSize').value) || 20;
   const pages = Math.max(1, Math.ceil(all.length / size)); page = Math.min(page, pages);
   const start = (page - 1) * size, list = all.slice(start, start + size);
-  $('resCount').textContent = query || $('onlyOfficial').checked ? t('countFiltered', { n: all.length, total: results.length }) : t('countAll', { n: all.length });
+  $('resCount').textContent = query || $('onlyOfficial').checked || $('fUsage').value || $('fReview').value ? t('countFiltered', { n: all.length, total: results.length }) : t('countAll', { n: all.length });
   renderPager(pages);
   $('rows').innerHTML = list.map((r, i) => `<tr><td class="no">${all.length - start - i}</td><td>${esc(venueLabel(r))}${r.venueInfo.official ? (r.venueInfo.abbr !== r.venueInfo.name ? `<br><small>${esc(r.venueInfo.name)}</small>` : '') : `<br><span class="badge">${esc(t('notOfficial'))}</span>`}</td>
   <td>${esc(r.title)} (${esc(r.year)})</td><td>${esc(r.companies.join(', '))}</td>
   <td><a href="${esc(r.url)}" target="_blank" rel="noopener" title="${esc(r.url)}">${esc(linkLabel(r.url))}</a>${mainPdf(r) ? ` · <a href="${esc(mainPdf(r))}" target="_blank" rel="noopener" title="${esc(mainPdf(r))}">PDF</a>` : ''}${r.publishedUrl !== r.url ? `<br><a href="${esc(r.publishedUrl)}" target="_blank" rel="noopener" title="${esc(r.publishedUrl)}">${esc(t('publishedLink'))} (${esc(linkLabel(r.publishedUrl))})</a>${r.publishedPdf ? ` · <a href="${esc(r.publishedPdf)}" target="_blank" rel="noopener" title="${esc(r.publishedPdf)}">PDF</a>` : ''}` : ''}</td>
-  <td>${esc(r.dataset)}</td><td>${r.evidence?.snippets?.length ? `${esc(t('usageFound', { co: r.companies.join(', '), n: r.evidence.mentions }))}<blockquote>“${esc(r.evidence.snippets.join(' … '))}”</blockquote>` : `<span class="badge">${esc(t('usageDocs'))}</span>`}</td><td><button data-copy="${results.indexOf(r)}">${esc(t('copy'))}</button></td></tr>`).join('') || `<tr><td colspan="8">${esc(t('none'))}</td></tr>`;
+  <td>${esc(r.dataset)}</td><td>${usageCell(r)}</td><td>${reviewCell(r, results.indexOf(r))}</td><td><button data-copy="${results.indexOf(r)}">${esc(t('copy'))}</button></td></tr>`).join('') || `<tr><td colspan="9">${esc(t('none'))}</td></tr>`;
 }
 
 // 표에는 짧은 이름만 보여주고(링크·복사 텍스트는 전체 URL 유지), 전체 주소는 마우스를 올리면 title 로 표시
@@ -125,6 +119,7 @@ function filtered() {
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   return results.filter((r) => {
     if ($('onlyOfficial').checked && !r.venueInfo.official) return false;
+    if (!matches(r, { usage: $('fUsage').value, review: $('fReview').value })) return false;
     if (!terms.length) return true;
     const hay = [r.title, r.year, r.companies.join(' '), r.venueInfo.abbr, r.venueInfo.name, r.url, r.dataset, ...(r.evidence?.snippets || [])].join(' ').toLowerCase();
     return terms.every((t) => hay.includes(t));
@@ -142,12 +137,18 @@ $('pager').addEventListener('click', (e) => { const p = Number(e.target.dataset.
 $('pageSize').onchange = () => { page = 1; rows(); };
 let qTimer; $('q').oninput = (e) => { clearTimeout(qTimer); qTimer = setTimeout(() => { query = e.target.value.trim(); page = 1; rows(); }, 200); };
 $('qClear').onclick = () => { $('q').value = ''; query = ''; page = 1; rows(); };
-$('onlyOfficial').onchange = rows;
-$('rows').addEventListener('click', async (e) => { const i = e.target.dataset.copy; if (i == null) return; await navigator.clipboard.writeText(claim(results[i])); e.target.textContent = t('copied'); setTimeout(() => (e.target.textContent = t('copy')), 1500); });
+for (const id of ['onlyOfficial', 'fUsage', 'fReview']) $(id).onchange = () => { page = 1; rows(); };
+$('rows').addEventListener('change', (e) => {
+  const { review, note } = e.target.dataset;
+  if (review != null) setReview(results[review], { status: e.target.value });
+  else if (note != null) setReview(results[note], { note: e.target.value.trim() });
+  if (review != null && $('fReview').value) rows(); // 검토 상태로 거르는 중이면 목록 갱신
+});
+$('rows').addEventListener('click', async (e) => { const i = e.target.dataset.copy; if (i == null) return; await navigator.clipboard.writeText(claimText(results[i])); e.target.textContent = t('copied'); setTimeout(() => (e.target.textContent = t('copy')), 1500); });
 $('csv').onclick = () => {
-  const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
-  const rs = [['venue', 'year', 'title', 'companies', 'url', 'dataset', 'evidence'], ...results.map((r) => [venueLabel(r), r.year, r.title, r.companies.join('; '), r.url, r.dataset, r.evidence?.snippets?.[0] || ''])];
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + rs.map((r) => r.map(q).join(',')).join('\n')], { type: 'text/csv' })); a.download = 'papers.csv'; a.click();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv(results)], { type: 'text/csv' }));
+  a.download = 'papers.csv'; a.click();
 };
 I18N.onChange(() => {
   render(); $('cSave').textContent = editing ? t('edit') : t('add');

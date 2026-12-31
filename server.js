@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { L } from './lib/i18n.js';
 import { loadCompanies, saveCompanies } from './lib/companies.js';
 import { runSearch, DEFAULT_DATASET } from './lib/search.js';
@@ -89,4 +90,13 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => console.log(`http://localhost:${PORT}`));
+// Node 의 fetch 는 HTTPS_PROXY 를 기본으로 쓰지 않고, 이를 켜는 NODE_USE_ENV_PROXY 는 시작할 때만 읽는다.
+// 프록시 환경이면 해당 변수를 넣어 자기 자신을 한 번 다시 실행한다 (Node 22.21+ / 24.5+ 에서 적용, 그 외 버전은 무시).
+const hasProxy = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'].some((k) => process.env[k]);
+if (hasProxy && process.env.NODE_USE_ENV_PROXY === undefined) {
+  const child = spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], { stdio: 'inherit', env: { ...process.env, NODE_USE_ENV_PROXY: '1' } });
+  for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => child.kill(sig));
+  child.on('exit', (code) => process.exit(code ?? 0));
+} else {
+  server.listen(PORT, () => console.log(`http://localhost:${PORT}`));
+}
